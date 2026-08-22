@@ -101,15 +101,18 @@ export function fakeRuntime({
 
 export function memoryPendingStore(initialRecords = [], { removeError, addError, setPhaseError } = {}) {
   const records = new Map(initialRecords.map((record) => {
-    if (typeof record === 'string') return [record, 'prepared']
-    return [String(record.id), record.phase]
+    if (typeof record === 'string') return [record, { phase: 'prepared' }]
+    return [String(record.id), {
+      phase: record.phase,
+      ...(record.directory === undefined ? {} : { directory: record.directory }),
+    }]
   }))
   return {
     async list() {
       return [...records.keys()]
     },
     async listRecords() {
-      return [...records].map(([id, phase]) => ({ id, phase }))
+      return [...records].map(([id, record]) => ({ id, ...record }))
     },
     async removeMany(sessionIds) {
       if (removeError) throw removeError
@@ -117,11 +120,14 @@ export function memoryPendingStore(initialRecords = [], { removeError, addError,
     },
     async addMany(sessionIds) {
       if (addError) throw addError
-      for (const id of sessionIds) records.set(id, records.get(id) ?? 'prepared')
+      for (const id of sessionIds) records.set(id, records.get(id) ?? { phase: 'prepared' })
     },
-    async setPhaseMany(sessionIds, phase) {
+    async setPhaseMany(sessionIds, phase, directory) {
       if (setPhaseError) throw setPhaseError
-      for (const id of sessionIds) records.set(id, phase)
+      for (const id of sessionIds) records.set(id, {
+        phase,
+        ...(directory === undefined ? {} : { directory }),
+      })
     },
     async discardInvalid() {
       for (const id of records.keys()) {

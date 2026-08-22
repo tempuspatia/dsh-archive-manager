@@ -1,5 +1,3 @@
-- id: dsh-archive-manager
-  name: dsh-archive-manager
-
-- id: dsh-archive-manager-client
-  name: dsh-archive-manager
+- insert:
+    - id: dsh-archive-manager
+      name: dsh-archive-manager

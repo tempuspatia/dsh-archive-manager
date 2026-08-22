@@ -18,7 +18,7 @@ test('persists deduplicated pending session IDs through atomic replacements', as
   assert.deepEqual(await pending.list(), ['b', 'a'])
   assert.deepEqual(
     JSON.parse(await readFile(join(dataDirectory, 'pending-deletions.json'), 'utf8')),
-    { version: 2, records: [{ id: 'b', phase: 'prepared' }, { id: 'a', phase: 'prepared' }] },
+    { version: 3, records: [{ id: 'b', phase: 'prepared' }, { id: 'a', phase: 'prepared' }] },
   )
 
   await pending.removeMany(['b'])
@@ -32,9 +32,48 @@ test('persists a deletion phase separately from pending membership', async (t) =
   const pending = createPendingStore({ dataDirectory })
 
   await pending.addMany(['a'])
-  await pending.setPhaseMany(['a'], 'removing-files')
+  await pending.setPhaseMany(['a'], 'removing-files', '--project--/a')
 
-  assert.deepEqual(await pending.listRecords(), [{ id: 'a', phase: 'removing-files' }])
+  assert.deepEqual(await pending.listRecords(), [{
+    id: 'a',
+    phase: 'removing-files',
+    directory: '--project--/a',
+  }])
+})
+
+test('migrates a version 2 record when recording its rc.8 artifact directory', async (t) => {
+  const { createPendingStore } = await import('../lib/pending-store.js')
+  const dataDirectory = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-pending-'))
+  t.after(() => rm(dataDirectory, { recursive: true, force: true }))
+  const file = join(dataDirectory, 'pending-deletions.json')
+  await writeFile(file, JSON.stringify({
+    version: 2,
+    records: [{ id: 'a', phase: 'prepared' }],
+  }))
+  const pending = createPendingStore({ dataDirectory })
+
+  await pending.setPhaseMany(['a'], 'removing-files', '--project--/a')
+
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {
+    version: 3,
+    records: [{ id: 'a', phase: 'removing-files', directory: '--project--/a' }],
+  })
+})
+
+test('discards a pending record whose private directory traverses upward', async (t) => {
+  const { createPendingStore } = await import('../lib/pending-store.js')
+  const dataDirectory = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-pending-'))
+  t.after(() => rm(dataDirectory, { recursive: true, force: true }))
+  const file = join(dataDirectory, 'pending-deletions.json')
+  await writeFile(file, JSON.stringify({
+    version: 3,
+    records: [{ id: 'a', phase: 'removing-files', directory: '../victim/a' }],
+  }))
+  const pending = createPendingStore({ dataDirectory })
+
+  assert.deepEqual(await pending.listRecords(), [])
+  await pending.discardInvalid()
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { version: 3, records: [] })
 })
 
 test('rejects a traversal ID at a pending-record write boundary', async (t) => {
@@ -64,6 +103,6 @@ test('discards an invalid legacy pending record without returning it to callers'
   await pending.discardInvalid()
   assert.deepEqual(
     JSON.parse(await readFile(join(dataDirectory, 'pending-deletions.json'), 'utf8')),
-    { version: 2, records: [] },
+    { version: 3, records: [] },
   )
 })

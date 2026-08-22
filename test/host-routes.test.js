@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { access, mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -398,6 +398,67 @@ test('waits for all host services and a configured managed session root', () => 
   assert.equal(effects, 4)
 })
 
+test('derives rc.8 storage from the persistence root and DSH_HOME when config is omitted', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-host-root-'))
+  const dshHome = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-host-home-'))
+  const sessionDirectory = join(root, '--project--', 'a')
+  const artifact = join(sessionDirectory, 'session.jsonl.zstd')
+  await mkdir(sessionDirectory, { recursive: true })
+  await writeFile(artifact, '{}')
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(() => rm(dshHome, { recursive: true, force: true }))
+  const priorDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = dshHome
+  t.after(() => {
+    if (priorDshHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = priorDshHome
+  })
+
+  const routes = new Map()
+  const workspaceRegistry = {
+    state: { archivedSessionIds: ['a'] },
+    async setState(state) { this.state = state },
+    list() { return [] },
+  }
+  const services = new Map([
+    ['webServer', { register(route) { routes.set(route.path, route.handler) } }],
+    ['workspaceRegistry', workspaceRegistry],
+    ['sessionPersistence', {
+      root,
+      async list() { return [{ id: 'a', cwd: '/project' }] },
+      async locate() { return { kind: 'jsonl', path: artifact } },
+      async inspect() {},
+    }],
+    ['sessions', { get() { return undefined } }],
+    ['agents', { get() { return undefined } }],
+  ])
+  const ctx = {
+    get(key) { return services.get(key) },
+    on() {},
+  }
+
+  apply(ctx)
+  const response = {
+    writeHead(status) { this.status = status },
+    end(body) { this.body = JSON.parse(body) },
+  }
+  await routes.get(`${prefix}/delete`)({
+    method: 'POST',
+    headers: { 'x-dsh-archive-manager': '1' },
+    body: { sessionIds: ['a'] },
+  }, response)
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(response.body, { succeeded: ['a'], pending: [], failed: [] })
+  await assert.rejects(access(sessionDirectory))
+  assert.deepEqual(JSON.parse(await readFile(join(
+    dshHome,
+    'plugin-data',
+    'dsh-archive-manager',
+    'pending-deletions.json',
+  ), 'utf8')), { version: 3, records: [] })
+})
+
 test('does not register routes for relative or empty host storage configuration', () => {
   const routes = []
   const ctx = {
@@ -405,7 +466,7 @@ test('does not register routes for relative or empty host storage configuration'
       if (key === 'webServer') return { register(route) { routes.push(route) } }
       if (key === 'workspaceRegistry') return { state: { archivedSessionIds: [] }, async setState() {} }
       if (key === 'sessionPersistence') return {
-        async list() { return [] }, async locate() {}, async inspect() {},
+        root: '/backend/sessions', async list() { return [] }, async locate() {}, async inspect() {},
       }
       return undefined
     },
