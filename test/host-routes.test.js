@@ -207,6 +207,99 @@ test('propagates request aborts and response closes to the export stream', async
   assert.equal(destroys, 1)
 })
 
+test('does not start export preflight when the request is already aborted', async () => {
+  const app = fakeRouter()
+  let preflights = 0
+  registerRoutes(app, fakeArchiveService(), {
+    async createExportStream() {
+      preflights += 1
+      throw new Error('preflight must not start')
+    },
+  })
+  const request = Object.assign(new EventEmitter(), {
+    method: 'POST',
+    headers: { 'x-dsh-archive-manager': '1' },
+    body: { sessionIds: ['a'] },
+    aborted: true,
+  })
+  const response = Object.assign(new EventEmitter(), {
+    writeHeads: 0,
+    writeHead() { this.writeHeads += 1 },
+    end() {},
+  })
+
+  await app.handler(`${prefix}/export`)(request, response)
+
+  assert.equal(preflights, 0)
+  assert.equal(response.writeHeads, 0)
+})
+
+test('does not start export preflight when the response is already closed or destroyed', async () => {
+  for (const state of [{ closed: true }, { destroyed: true }]) {
+    const app = fakeRouter()
+    let preflights = 0
+    registerRoutes(app, fakeArchiveService(), {
+      async createExportStream() {
+        preflights += 1
+        throw new Error('preflight must not start')
+      },
+    })
+    const request = Object.assign(new EventEmitter(), {
+      method: 'POST',
+      headers: { 'x-dsh-archive-manager': '1' },
+      body: { sessionIds: ['a'] },
+      aborted: false,
+    })
+    const response = Object.assign(new EventEmitter(), {
+      ...state,
+      writeHeads: 0,
+      writeHead() { this.writeHeads += 1 },
+      end() {},
+    })
+
+    await app.handler(`${prefix}/export`)(request, response)
+
+    assert.equal(preflights, 0)
+    assert.equal(response.writeHeads, 0)
+  }
+})
+
+test('response close during export preflight cancels without writing headers', async () => {
+  const app = fakeRouter()
+  let preflightStarted
+  const started = new Promise((resolve) => { preflightStarted = resolve })
+  let observedSignal
+  registerRoutes(app, fakeArchiveService(), {
+    async createExportStream(_records, _persistence, { signal }) {
+      observedSignal = signal
+      preflightStarted()
+      await new Promise((_, reject) => signal.addEventListener('abort', () => {
+        reject(new ArchiveManagerError('EXPORT_ABORTED', 'closed'))
+      }, { once: true }))
+    },
+  })
+  const request = Object.assign(new EventEmitter(), {
+    method: 'POST',
+    headers: { 'x-dsh-archive-manager': '1' },
+    body: { sessionIds: ['a'] },
+    aborted: false,
+  })
+  const response = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    writeHeads: 0,
+    writeHead() { this.writeHeads += 1 },
+    end() {},
+  })
+
+  const pending = app.handler(`${prefix}/export`)(request, response)
+  await started
+  response.emit('close')
+  await pending
+
+  assert.equal(observedSignal.aborted, true)
+  assert.equal(response.writeHeads, 0)
+})
+
 test('aborts pending preflight before headers, stream construction, or snapshot retention', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-route-abort-'))
   t.after(() => rm(root, { recursive: true, force: true }))

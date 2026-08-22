@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { access, mkdtemp, rm } from 'node:fs/promises'
+import * as fsPromises from 'node:fs/promises'
+import { access, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -31,6 +32,24 @@ async function waitForMissing(path) {
     await new Promise((resolve) => setImmediate(resolve))
   }
   await access(path)
+}
+
+function deferred() {
+  let resolve
+  const promise = new Promise((settle) => { resolve = settle })
+  return { promise, resolve }
+}
+
+async function within(promise, message) {
+  let timeout
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error(message)), 100) }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
 }
 
 function fakePersistence({
@@ -205,4 +224,80 @@ test('cancelling a stalled export wakes producer work and removes its snapshot',
   stream.destroy()
   await settled
   await waitForMissing(snapshotDirectory)
+})
+
+test('cancelling delayed snapshot creation removes the directory created after cancellation', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-export-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const lateDirectory = join(root, 'late-snapshot')
+  const creationStarted = deferred()
+  const releaseCreation = deferred()
+  const controller = new AbortController()
+  const pending = preflightExport(
+    [{ id: 'a', archived: true }],
+    fakePersistence(),
+    {
+      temporaryDirectory: root,
+      signal: controller.signal,
+      fileOperations: {
+        ...fsPromises,
+        async mkdtemp() {
+          creationStarted.resolve()
+          await releaseCreation.promise
+          await mkdir(lateDirectory)
+          return lateDirectory
+        },
+      },
+    },
+  )
+
+  await within(creationStarted.promise, 'snapshot creation did not start')
+  controller.abort()
+  await assert.rejects(within(pending, 'cancelled preflight did not settle'), { code: 'EXPORT_ABORTED' })
+  releaseCreation.resolve()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  await waitForMissing(lateDirectory)
+})
+
+test('aborting while a snapshot write is pending settles preflight and removes staging', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-export-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const writeStarted = deferred()
+  const releaseWrite = deferred()
+  const closeFinished = deferred()
+  const controller = new AbortController()
+  let snapshotDirectory
+  const pending = preflightExport(
+    [{ id: 'a', archived: true }],
+    fakePersistence(),
+    {
+      temporaryDirectory: root,
+      signal: controller.signal,
+      onSnapshotDirectory: (directory) => { snapshotDirectory = directory },
+      fileOperations: {
+        ...fsPromises,
+        async open() {
+          return {
+            async write(_bytes, _offset, length) {
+              writeStarted.resolve()
+              await releaseWrite.promise
+              return { bytesWritten: length }
+            },
+            async close() {
+              await releaseWrite.promise
+              closeFinished.resolve()
+            },
+          }
+        },
+      },
+    },
+  )
+
+  await within(writeStarted.promise, 'snapshot write did not start')
+  controller.abort()
+  await assert.rejects(within(pending, 'cancelled snapshot write did not settle'), { code: 'EXPORT_ABORTED' })
+  await waitForMissing(snapshotDirectory)
+  releaseWrite.resolve()
+  await within(closeFinished.promise, 'cancelled snapshot file did not close')
 })

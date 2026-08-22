@@ -160,3 +160,66 @@ $ node --check lib/index.js
 $ node --check lib/export-zip.js
 $ git diff --check
 ```
+
+## Fix round 4: close preflight filesystem cancellation races
+
+- Snapshot cleanup now records a cleanup request even when `mkdtemp()` has not resolved. If cancellation wins that race, the late-created request directory removes itself before its detached creation operation settles, preventing retained staging data.
+- Staged artifact writes now race each pending filesystem write against the request abort signal. On cancellation, preflight schedules the file handle to close when its pending operation finishes but does not retain the snapshot directory or wait for that stalled operation before settling.
+- Export routes now stop before invoking export preflight when the request is already aborted or the response is already closed, destroyed, or ended. Response close during an active preflight remains wired to the same abort signal and emits no headers.
+- Deterministic regressions cover request-aborted-before-preflight, response-closed/destroyed-before-preflight, response close during preflight, abort during a staged write, and delayed snapshot creation after cancellation.
+
+### Fix-round-4 TDD evidence
+
+RED, with tests added before implementation:
+
+```text
+$ npm test -- test/export-zip.test.js test/host-routes.test.js
+not ok 11 - cancelling delayed snapshot creation removes the directory created after cancellation
+error: snapshot creation did not start
+not ok 12 - aborting while a snapshot write is pending settles preflight and removes staging
+error: snapshot write did not start
+not ok 19 - does not start export preflight when the request is already aborted
+Expected values to be strictly equal: 1 !== 0
+not ok 20 - does not start export preflight when the response is already closed or destroyed
+Expected values to be strictly equal: 1 !== 0
+# tests 24
+# pass 20
+# fail 4
+```
+
+The controlled response-close-during-preflight regression passed in the RED run, confirming and preserving the listener behavior introduced in fix round 3.
+
+The staged-write double was then tightened to mirror `FileHandle.close()` waiting for an in-flight write. That exposed and fixed a second cancellation wait:
+
+```text
+$ npm test -- test/export-zip.test.js --test-name-pattern='aborting while a snapshot write'
+not ok 12 - aborting while a snapshot write is pending settles preflight and removes staging
+error: cancelled snapshot write did not settle
+# tests 12
+# pass 11
+# fail 1
+
+$ npm test -- test/export-zip.test.js
+# tests 12
+# pass 12
+# fail 0
+```
+
+GREEN and final verification:
+
+```text
+$ npm test -- test/export-zip.test.js test/host-routes.test.js
+# tests 24
+# pass 24
+# fail 0
+
+$ npm test
+# tests 52
+# pass 52
+# fail 0
+
+$ npm run lint
+> for file in lib/*.js; do node --check "$file" || exit $?; done
+
+$ git diff --check
+```
