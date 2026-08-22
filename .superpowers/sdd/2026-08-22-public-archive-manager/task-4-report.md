@@ -44,6 +44,45 @@ $ node --check lib/export-zip.js
 $ git diff --check
 ```
 
+## Fix round 2: immutable snapshot and cancellation cleanup
+
+- Awaited export preflight now writes every selected, validated persistence inspection into a per-request `mkdtemp()` directory under the operating-system temporary directory. It enforces the 2 GiB cap while staging the exact bytes, then the ZIP reads only those staged artifacts; it never performs a second persistence inspection after HTTP 200 is committed.
+- Snapshot directories are removed on preflight failure, producer completion, ZIP error, source-stream cancellation, request abort, and response close. They are request-scoped transient staging, not a retained backup, and their paths are never placed in host JSON.
+- The bounded Readable now treats `close` as cancellation, wakes queued producer waiters, and terminates the ZIP source. The route propagates `aborted` and `close` signals to the stream with an idempotence guard.
+- Lint runs `node --check` separately for every current `lib/*.js` module. A CI-style test proves Node check fails for a later nonexistent module rather than being silently skipped.
+
+### Fix-round TDD evidence
+
+RED, before snapshot implementation:
+
+```text
+$ npm test -- test/export-zip.test.js
+second inspection raised EXPORT_UNAVAILABLE after export creation
+no snapshot callback/path existed for preflight cleanup assertions
+cancelling a stalled producer left its settlement promise pending
+```
+
+The route-abort regression was then RED with two `destroy()` calls from one request/response abort sequence; an idempotence guard reduced it to one cancellation.
+
+GREEN and final verification:
+
+```text
+$ npm test -- test/export-zip.test.js test/lint.test.js
+# tests 11
+# pass 11
+
+$ npm test
+# tests 46
+# pass 46
+
+$ npm run lint
+> for file in lib/*.js; do node --check "$file" || exit $?; done
+
+$ node --check lib/export-zip.js
+$ node --check lib/index.js
+$ git diff --check
+```
+
 ## Commit
 
 - `feat: add export and guarded host routes`

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 
 import { ArchiveManagerError } from '../lib/contracts.js'
@@ -11,6 +13,9 @@ function fakeRouter() {
   return {
     register({ path, handler }) {
       routes.set(path, handler)
+    },
+    handler(path) {
+      return routes.get(path)
     },
     async request(method, path, body, headers = {}) {
       const response = {
@@ -154,6 +159,35 @@ test('guards, bounds, and validates export requests before invoking the exporter
     { 'x-dsh-archive-manager': '1' },
   )).status, 400)
   assert.equal(exports, 0)
+})
+
+test('propagates request aborts and response closes to the export stream', async () => {
+  const app = fakeRouter()
+  const stream = new PassThrough()
+  let destroys = 0
+  const destroy = stream.destroy.bind(stream)
+  stream.destroy = (...args) => {
+    destroys += 1
+    return destroy(...args)
+  }
+  registerRoutes(app, fakeArchiveService(), {
+    async createExportStream() {
+      return { stream, filename: 'archive.zip' }
+    },
+  })
+  const request = Object.assign(new EventEmitter(), {
+    method: 'POST',
+    headers: { 'x-dsh-archive-manager': '1' },
+    body: { sessionIds: ['a'] },
+  })
+  const response = new PassThrough()
+  response.writeHead = () => {}
+
+  await app.handler(`${prefix}/export`)(request, response)
+  request.emit('aborted')
+  response.emit('close')
+
+  assert.equal(destroys, 1)
 })
 
 test('waits for all host services and a configured managed session root', () => {

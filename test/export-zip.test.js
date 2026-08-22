@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import { access, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import { strFromU8, unzipSync } from 'fflate'
@@ -15,6 +18,19 @@ async function collect(stream) {
   const chunks = []
   for await (const chunk of stream) chunks.push(chunk)
   return Buffer.concat(chunks)
+}
+
+async function waitForMissing(path) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      await access(path)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return
+      throw error
+    }
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  await access(path)
 }
 
 function fakePersistence({
@@ -102,11 +118,12 @@ test('enforces the exact 2 GiB boundary and aggregate preflight cap', async () =
     () => addExportBytes(MAX_EXPORT_BYTES, 1),
     { code: 'EXPORT_TOO_LARGE' },
   )
-  await assert.doesNotReject(preflightExport(
+  const snapshot = await preflightExport(
     [{ id: 'a', archived: true }],
     fakePersistence({ artifacts: { a: '12345' } }),
     { maximumBytes: 5 },
-  ))
+  )
+  await snapshot.cleanup()
   await assert.rejects(preflightExport(
     [{ id: 'a', archived: true }],
     fakePersistence({ artifacts: { a: '123456' } }),
@@ -129,4 +146,63 @@ test('bounds ZIP output until consumer demand resumes', async () => {
   assert.ok(output.bufferedBytes() <= 2)
   output.end()
   assert.equal((await collect(output.stream)).toString(), 'cc')
+})
+
+test('exports immutable staged bytes when persistence changes after preflight', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-export-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let inspected = 0
+  let snapshotDirectory
+  const persistence = fakePersistence({ artifacts: { a: 'before-change\n' } })
+  persistence.inspect = async () => {
+    inspected += 1
+    if (inspected === 1) return 'before-change\n'
+    throw new Error('second inspection must not happen')
+  }
+
+  const { stream } = await createExportStream([{ id: 'a', archived: true }], persistence, {
+    temporaryDirectory: root,
+    onSnapshotDirectory: (directory) => { snapshotDirectory = directory },
+  })
+  const entries = unzipSync(await collect(stream))
+
+  assert.equal(inspected, 1)
+  assert.equal(strFromU8(entries['sessions/a/session.jsonl']), 'before-change\n')
+  await waitForMissing(snapshotDirectory)
+})
+
+test('removes a partially staged snapshot when preflight inspection fails', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-export-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let snapshotDirectory
+
+  await assert.rejects(createExportStream(
+    [{ id: 'a', archived: true }],
+    fakePersistence({ inspectError: new Error('temporary source failure') }),
+    { temporaryDirectory: root, onSnapshotDirectory: (directory) => { snapshotDirectory = directory } },
+  ), { code: 'EXPORT_UNAVAILABLE' })
+
+  await waitForMissing(snapshotDirectory)
+})
+
+test('cancelling a stalled export wakes producer work and removes its snapshot', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-export-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let snapshotDirectory
+  let producerSettled
+  const settled = new Promise((resolve) => { producerSettled = resolve })
+  const { stream } = await createExportStream(
+    [{ id: 'a', archived: true }],
+    fakePersistence({ artifacts: { a: 'x'.repeat(2 * 1024 * 1024) } }),
+    {
+      temporaryDirectory: root,
+      onSnapshotDirectory: (directory) => { snapshotDirectory = directory },
+      onProducerSettled: producerSettled,
+    },
+  )
+
+  await new Promise((resolve) => setImmediate(resolve))
+  stream.destroy()
+  await settled
+  await waitForMissing(snapshotDirectory)
 })
