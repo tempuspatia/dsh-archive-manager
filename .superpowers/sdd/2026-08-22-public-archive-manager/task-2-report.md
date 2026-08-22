@@ -35,5 +35,21 @@
 
 ## Concerns
 
-- The listed `workspacePath` is the task-required workspace registry metadata field; no persistence artifact path or session content is exposed.
 - `delete(ids)` and `sweepPending()` remain intentionally unimplemented for Task 3; no deletion, pending-store persistence, routes, exports, or UI work was started here.
+
+## Fix round 1
+
+Commit: `ae33f451cda23549a026f4290e9ddb4f8eb321e1` — `fix: keep archive projection path-free`
+
+### Changes
+
+- `ArchiveService.list()` now emits only `id`, `title`, `createdAt`, `workspaceId`, `workspaceName`, and `archived`; it does not emit a workspace or persistence filesystem path.
+- The public design and implementation plan now define client search as title, workspace name, workspace ID, and session ID only.
+- Serialized restore now cancels pending deletion before it calls the registry state writer. A failed cancellation leaves archive membership intact. A later registry persistence failure leaves the session archived but no longer pending, which is the required safe stale state.
+
+### TDD RED evidence and verification
+
+- RED: `npm test -- test/archive-service.test.js --test-name-pattern='projects only archived'` failed because the browser projection still included `workspacePath`.
+- RED: `npm test -- test/archive-service.test.js --test-name-pattern='pending deletion cancellation|registry persistence fails'` failed because cancellation occurred after registry mutation: cancellation failure removed `a` from the archive, and registry failure retained `a` in pending state.
+- GREEN: the focused restore command passed 6 tests; `npm test -- test/archive-service.test.js` passed 6 tests; full `npm test` passed 11 tests.
+- `node --check lib/archive-service.js`, `node --check test/helpers/fake-runtime.js`, `node --check test/archive-service.test.js`, `npm run lint`, `npm run validate:manifest`, and `git diff --check` all passed.
