@@ -53,3 +53,15 @@ Commit: `ae33f451cda23549a026f4290e9ddb4f8eb321e1` — `fix: keep archive projec
 - RED: `npm test -- test/archive-service.test.js --test-name-pattern='pending deletion cancellation|registry persistence fails'` failed because cancellation occurred after registry mutation: cancellation failure removed `a` from the archive, and registry failure retained `a` in pending state.
 - GREEN: the focused restore command passed 6 tests; `npm test -- test/archive-service.test.js` passed 6 tests; full `npm test` passed 11 tests.
 - `node --check lib/archive-service.js`, `node --check test/helpers/fake-runtime.js`, `node --check test/archive-service.test.js`, `npm run lint`, `npm run validate:manifest`, and `git diff --check` all passed.
+
+## Fix round 2
+
+Commit: `a9823cd8fdc69359030f65267b33aebe15175de3` — `test: prove cancellation avoids registry writes`
+
+### Changes and evidence
+
+- The fake workspace registry now exposes `setStateCalls` and increments it on every attempted `setState` call.
+- The pending-cancellation failure test asserts both preserved archive membership and `setStateCalls === 0`, proving no registry write is attempted when cancellation rejects.
+- RED: before adding the observable counter, `npm test -- test/archive-service.test.js --test-name-pattern='pending deletion cancellation fails'` failed with `undefined !== 0`.
+- GREEN: the same focused command passed 6 tests; `npm test -- test/archive-service.test.js` passed 6 tests; `npm run lint`, `npm run validate:manifest`, `node --check test/helpers/fake-runtime.js`, and `git diff --check` passed.
+- The Task 2 plan now specifies the binding restore sequence: validate, cancel pending deletion, then call `setState`; cancellation failure makes zero registry writes, while registry-write failure leaves the session archived but no longer pending.
