@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { requireGuard, requireSessionIds, toPublicError } from '../lib/contracts.js'
+import {
+  ArchiveManagerError,
+  requireGuard,
+  requireSessionIds,
+  toPublicError,
+} from '../lib/contracts.js'
 
 test('accepts unique opaque IDs and rejects a path-like ID', () => {
   assert.deepEqual(requireSessionIds(['a', 'a', 'b']), ['a', 'b'])
@@ -14,13 +19,18 @@ test('requires the archive-manager mutation guard', () => {
 })
 
 test('returns public error fields without a stack trace', () => {
-  const error = new Error('do not expose details')
-  error.code = 'INTERNAL_ERROR'
+  const error = new ArchiveManagerError('INVALID_SESSION_IDS', 'do not expose details')
   assert.deepEqual(toPublicError(error), {
-    code: 'INTERNAL_ERROR',
-    message: 'do not expose details',
+    code: 'INVALID_SESSION_IDS',
+    message: 'Each session ID must be an opaque identifier.',
   })
-  assert.deepEqual(toPublicError(new Error()), {
+})
+
+test('does not expose unknown error paths or content markers', () => {
+  const error = new Error(
+    'failed reading /Users/example/archive/sessions/secret.json CONTENT-MARKER',
+  )
+  assert.deepEqual(toPublicError(error), {
     code: 'INTERNAL_ERROR',
     message: 'Unexpected archive manager error.',
   })

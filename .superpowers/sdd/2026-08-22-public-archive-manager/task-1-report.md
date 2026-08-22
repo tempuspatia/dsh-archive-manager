@@ -26,3 +26,16 @@ The contract test was written before `lib/contracts.js` existed. Running it prod
 
 - `lib/index.js` and `lib/client.js` are declared package entry points but are intentionally deferred to later tasks.
 - The mutation guard currently expects the exact value `1`; callers should send the package-defined guard rather than a truthy substitute.
+
+## Fix round 1
+
+### Changes
+
+- `lib/contracts.js`: `toPublicError` now recognizes only approved `ArchiveManagerError` codes and maps them to fixed safe messages; all unknown errors become a generic `INTERNAL_ERROR` response.
+- `test/contracts.test.js`: added a regression test proving absolute paths and content markers from unknown errors are not returned, and verified known error messages are fixed.
+- `package.json`: renamed `validate:package` to `validate:manifest` to make clear that the script validates metadata and does not require later-task entrypoint files to exist.
+
+### TDD evidence and verification
+
+- RED: the updated confidentiality tests failed before the fix because `toPublicError` returned both the caller-provided known-code message and the unknown error's path/content-bearing message.
+- GREEN: `npm test -- test/contracts.test.js` passed all 4 tests; `npm run lint` passed; `npm run validate:manifest` passed.
