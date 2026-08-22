@@ -9,7 +9,7 @@
 
 ## Commits
 
-- `609fe9ffb277abd4c7c499ac85bb68895e5f1ff8` — `chore: scaffold public archive manager`
+- `9ed47ff65f2b3e668f4eb1e863a4296f186097a8` — `chore: scaffold public archive manager`
 
 ## Tests and output summary
 
