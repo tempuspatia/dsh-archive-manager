@@ -13,7 +13,7 @@ An independently maintained Web plugin for DeepSeek Harness (DSH). It adds **Set
 ## Install / 安装
 
 ```bash
-dsh plugin --profile web add github:tempuspatia/dsh-archive-manager
+dsh plugin --profile web add https://github.com/tempuspatia/dsh-archive-manager.git
 ```
 
 Restart the Web profile after installation, then open **Settings → Archived Sessions**.
