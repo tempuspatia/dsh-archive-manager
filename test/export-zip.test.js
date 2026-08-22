@@ -231,7 +231,10 @@ test('cancelling delayed snapshot creation removes the directory created after c
   t.after(() => rm(root, { recursive: true, force: true }))
   const lateDirectory = join(root, 'late-snapshot')
   const creationStarted = deferred()
-  const releaseCreation = deferred()
+  const allowCreation = deferred()
+  const creationFinished = deferred()
+  const allowCreationReturn = deferred()
+  const cleanupFinished = deferred()
   const controller = new AbortController()
   const pending = preflightExport(
     [{ id: 'a', archived: true }],
@@ -243,9 +246,15 @@ test('cancelling delayed snapshot creation removes the directory created after c
         ...fsPromises,
         async mkdtemp() {
           creationStarted.resolve()
-          await releaseCreation.promise
+          await allowCreation.promise
           await mkdir(lateDirectory)
+          creationFinished.resolve()
+          await allowCreationReturn.promise
           return lateDirectory
+        },
+        async rm(path, options) {
+          await fsPromises.rm(path, options)
+          cleanupFinished.resolve()
         },
       },
     },
@@ -254,10 +263,16 @@ test('cancelling delayed snapshot creation removes the directory created after c
   await within(creationStarted.promise, 'snapshot creation did not start')
   controller.abort()
   await assert.rejects(within(pending, 'cancelled preflight did not settle'), { code: 'EXPORT_ABORTED' })
-  releaseCreation.resolve()
-  await new Promise((resolve) => setImmediate(resolve))
+  allowCreation.resolve()
+  try {
+    await within(creationFinished.promise, 'late snapshot directory was not created')
+    await access(lateDirectory)
+  } finally {
+    allowCreationReturn.resolve()
+  }
 
-  await waitForMissing(lateDirectory)
+  await within(cleanupFinished.promise, 'late snapshot directory was not cleaned')
+  await assert.rejects(access(lateDirectory), { code: 'ENOENT' })
 })
 
 test('aborting while a snapshot write is pending settles preflight and removes staging', async (t) => {

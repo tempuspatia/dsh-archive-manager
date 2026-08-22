@@ -223,3 +223,41 @@ $ npm run lint
 
 $ git diff --check
 ```
+
+## Fix round 5: prove late snapshot creation before cleanup
+
+- Strengthened only the delayed-snapshot cancellation regression; production code is unchanged.
+- The controlled `mkdtemp()` now signals when it starts, waits until cancellation has settled, creates the late directory, signals creation completion, and waits on a separate return gate. The test verifies the directory exists before allowing `mkdtemp()` to return.
+- Cleanup has its own completion signal, followed by a direct `ENOENT` assertion. This removes the timing-only `setImmediate` step and avoids a false positive in the older retry helper when the path remained present.
+
+### Fix-round-5 mutation and verification evidence
+
+With the production late-cleanup branch temporarily removed, then restored unchanged after the run:
+
+```text
+$ node --test --test-name-pattern="cancelling delayed snapshot creation" test/export-zip.test.js
+not ok 1 - cancelling delayed snapshot creation removes the directory created after cancellation
+error: late snapshot directory was not cleaned
+# tests 1
+# pass 0
+# fail 1
+```
+
+GREEN and final verification:
+
+```text
+$ npm test -- test/export-zip.test.js
+# tests 12
+# pass 12
+# fail 0
+
+$ npm test
+# tests 52
+# pass 52
+# fail 0
+
+$ npm run lint
+> for file in lib/*.js; do node --check "$file" || exit $?; done
+
+$ git diff --check
+```
