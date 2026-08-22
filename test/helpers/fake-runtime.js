@@ -1,10 +1,16 @@
-export function fakeRuntime({ archived = [], sessions = [], workspaces = [] } = {}) {
+export function fakeRuntime({
+  archived = [],
+  sessions = [],
+  workspaces = [],
+  setStateError,
+} = {}) {
   const workspaceRegistry = {
     state: { archivedSessionIds: [...archived] },
     get archivedSessionIds() {
       return this.state.archivedSessionIds
     },
     async setState(nextState) {
+      if (setStateError) throw setStateError
       this.state = nextState
     },
     list() {
@@ -22,13 +28,14 @@ export function fakeRuntime({ archived = [], sessions = [], workspaces = [] } = 
   }
 }
 
-export function memoryPendingStore(initialIds = []) {
+export function memoryPendingStore(initialIds = [], { removeError } = {}) {
   const ids = new Set(initialIds)
   return {
     async list() {
       return [...ids]
     },
     async removeMany(sessionIds) {
+      if (removeError) throw removeError
       for (const id of sessionIds) ids.delete(id)
     },
   }

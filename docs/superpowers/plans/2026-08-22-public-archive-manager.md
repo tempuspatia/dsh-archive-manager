@@ -97,7 +97,7 @@ git commit -m "chore: scaffold public archive manager"
 
 **Interfaces:**
 - `new ArchiveService(runtime, pendingStore)` exposes `list()`, `unarchive(ids)`, `delete(ids)`, and `sweepPending()`.
-- `list()` returns only `{ id, title, createdAt, workspaceId, workspaceName, workspacePath, archived: true }` records.
+- `list()` returns only `{ id, title, createdAt, workspaceId, workspaceName, archived: true }` records.
 
 - [ ] **Step 1: Write a failing projection test.**
 
@@ -293,8 +293,10 @@ git commit -m "feat: add export and guarded host routes"
 - [ ] **Step 1: Write failing client-state tests.**
 
 ~~~js
-test('filters by title, workspace path, and opaque ID', () => {
+test('filters by title, workspace name, workspace ID, and opaque ID', () => {
   assert.deepEqual(filterSessions(rows, 'medical').map((row) => row.id), ['a'])
+  assert.deepEqual(filterSessions(rows, 'archive project').map((row) => row.id), ['a'])
+  assert.deepEqual(filterSessions(rows, 'workspace-a').map((row) => row.id), ['a'])
   assert.deepEqual(filterSessions(rows, 'b2').map((row) => row.id), ['b2'])
 })
 

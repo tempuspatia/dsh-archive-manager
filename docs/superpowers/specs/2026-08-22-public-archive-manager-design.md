@@ -43,7 +43,7 @@ The registry remains the source of truth for archive membership. The host resolv
 
 ## User flows
 
-1. The user opens **Settings → Archived Sessions** and can search title, workspace, path, or session ID.
+1. The user opens **Settings → Archived Sessions** and can search title, workspace name, workspace ID, or session ID.
 2. **Restore** removes archive membership and returns the session to the normal sidebar without changing its persisted log.
 3. **Export selected** downloads a ZIP backup without changing archive status.
 4. **Delete** opens a confirmation dialog. On confirmation, the host deletes safely and reports succeeded, pending, and failed IDs. The client refreshes the list and sidebar.
