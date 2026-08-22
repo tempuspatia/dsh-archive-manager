@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { ArchiveManagerError } from '../lib/contracts.js'
 import { apply, registerRoutes } from '../lib/index.js'
 
 const prefix = '/plugins/dsh-archive-manager'
@@ -94,6 +95,67 @@ test('projects only public archive state', async () => {
   })
 })
 
+test('returns a typed stale-selection error rather than an internal error', async () => {
+  const app = fakeRouter()
+  registerRoutes(app, fakeArchiveService())
+
+  const response = await app.post(
+    `${prefix}/delete`,
+    { sessionIds: ['missing'] },
+    { 'x-dsh-archive-manager': '1' },
+  )
+  assert.equal(response.status, 404)
+  assert.equal(response.body.error.code, 'SESSION_NOT_ARCHIVED')
+})
+
+test('preflights an oversized export before ZIP headers are written', async () => {
+  const app = fakeRouter()
+  registerRoutes(app, fakeArchiveService(), {
+    async createExportStream() {
+      throw new ArchiveManagerError('EXPORT_TOO_LARGE', '/private/artifact is oversized')
+    },
+  })
+
+  const response = await app.post(
+    `${prefix}/export`,
+    { sessionIds: ['a'] },
+    { 'x-dsh-archive-manager': '1' },
+  )
+  assert.equal(response.status, 413)
+  assert.match(response.headers['content-type'], /^application\/json/)
+  assert.equal(response.headers['content-disposition'], undefined)
+  assert.equal(response.body.error.code, 'EXPORT_TOO_LARGE')
+})
+
+test('guards, bounds, and validates export requests before invoking the exporter', async () => {
+  const app = fakeRouter()
+  let exports = 0
+  registerRoutes(app, fakeArchiveService(), {
+    async createExportStream() {
+      exports += 1
+      throw new ArchiveManagerError('EXPORT_TOO_LARGE', 'test')
+    },
+  })
+
+  assert.equal((await app.post(`${prefix}/export`, { sessionIds: ['a'] })).status, 403)
+  assert.equal((await app.post(
+    `${prefix}/export`,
+    { sessionIds: ['../victim'] },
+    { 'x-dsh-archive-manager': '1' },
+  )).status, 400)
+  assert.equal((await app.post(
+    `${prefix}/export`,
+    { sessionIds: Array.from({ length: 201 }, (_, index) => `s${index}`) },
+    { 'x-dsh-archive-manager': '1' },
+  )).status, 400)
+  assert.equal((await app.post(
+    `${prefix}/export`,
+    { sessionIds: ['a'], filler: 'x'.repeat(64 * 1024) },
+    { 'x-dsh-archive-manager': '1' },
+  )).status, 400)
+  assert.equal(exports, 0)
+})
+
 test('waits for all host services and a configured managed session root', () => {
   const routes = []
   const listeners = new Map()
@@ -130,4 +192,23 @@ test('waits for all host services and a configured managed session root', () => 
 
   assert.equal(routes.length, 4)
   assert.equal(effects, 4)
+})
+
+test('does not register routes for relative or empty host storage configuration', () => {
+  const routes = []
+  const ctx = {
+    get(key) {
+      if (key === 'webServer') return { register(route) { routes.push(route) } }
+      if (key === 'workspaceRegistry') return { state: { archivedSessionIds: [] }, async setState() {} }
+      if (key === 'sessionPersistence') return {
+        async list() { return [] }, async locate() {}, async inspect() {},
+      }
+      return undefined
+    },
+    on() {},
+  }
+  apply(ctx, { managedSessionRoot: 'relative/sessions', dataDirectory: '/configured/data' })
+  apply(ctx, { managedSessionRoot: '/configured/sessions', dataDirectory: '' })
+
+  assert.equal(routes.length, 0)
 })

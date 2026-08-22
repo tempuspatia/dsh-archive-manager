@@ -3,7 +3,13 @@ import test from 'node:test'
 
 import { strFromU8, unzipSync } from 'fflate'
 
-import { createExportStream } from '../lib/export-zip.js'
+import {
+  MAX_EXPORT_BYTES,
+  addExportBytes,
+  createBackpressuredReadable,
+  createExportStream,
+  preflightExport,
+} from '../lib/export-zip.js'
 
 async function collect(stream) {
   const chunks = []
@@ -11,20 +17,32 @@ async function collect(stream) {
   return Buffer.concat(chunks)
 }
 
-function fakePersistence() {
+function fakePersistence({
+  ids = ['a'],
+  artifacts = { a: '{"type":"session"}\n' },
+  inspectError,
+  locateError,
+} = {}) {
   return {
     async list() {
-      return [{ id: 'a', title: 'Old work' }]
+      return ids.map((id) => ({ id, title: 'Old work' }))
+    },
+    async locate(header) {
+      if (locateError) throw locateError
+      return { path: `/managed/${header.id}/session.json` }
     },
     async inspect(id) {
-      assert.equal(id, 'a')
-      return '{"type":"session"}\n'
+      if (inspectError) throw inspectError
+      return artifacts[id]
     },
   }
 }
 
 test('exports only selected artifacts with a manifest', async () => {
-  const { stream, filename } = createExportStream([{ id: 'a', title: 'Old work' }], fakePersistence())
+  const { stream, filename } = await createExportStream(
+    [{ id: 'a', title: 'Old work', archived: true }],
+    fakePersistence(),
+  )
   const entries = unzipSync(await collect(stream))
 
   assert.match(filename, /^dsh-archive-manager-export-\d{8}T\d{6}Z\.zip$/)
@@ -34,4 +52,81 @@ test('exports only selected artifacts with a manifest', async () => {
     sessionIds: ['a'],
   })
   assert.equal(strFromU8(entries['sessions/a/session.jsonl']), '{"type":"session"}\n')
+})
+
+test('rejects more than 200 selected IDs before inspecting artifacts', async () => {
+  let inspected = 0
+  const persistence = fakePersistence({ ids: Array.from({ length: 201 }, (_, index) => `s${index}`) })
+  persistence.inspect = async () => { inspected += 1 }
+
+  await assert.rejects(
+    createExportStream(Array.from({ length: 201 }, (_, index) => ({ id: `s${index}`, archived: true })), persistence),
+    { code: 'INVALID_SESSION_IDS' },
+  )
+  assert.equal(inspected, 0)
+})
+
+test('rejects path-like selected IDs before persistence access', async () => {
+  let listed = 0
+  const persistence = fakePersistence()
+  persistence.list = async () => { listed += 1; return [] }
+
+  await assert.rejects(
+    createExportStream([{ id: '../victim', archived: true }], persistence),
+    { code: 'INVALID_SESSION_IDS' },
+  )
+  assert.equal(listed, 0)
+})
+
+test('preflights stale artifacts before returning an export stream', async () => {
+  await assert.rejects(
+    createExportStream([{ id: 'a', archived: true }], fakePersistence({ ids: [] })),
+    { code: 'SESSION_NOT_ARCHIVED' },
+  )
+})
+
+test('preflights inspection and location failures as typed public-safe errors', async () => {
+  await assert.rejects(
+    createExportStream([{ id: 'a', archived: true }], fakePersistence({ inspectError: new Error('/secret/log') })),
+    { code: 'EXPORT_UNAVAILABLE' },
+  )
+  await assert.rejects(
+    createExportStream([{ id: 'a', archived: true }], fakePersistence({ locateError: new Error('/secret/log') })),
+    { code: 'EXPORT_UNAVAILABLE' },
+  )
+})
+
+test('enforces the exact 2 GiB boundary and aggregate preflight cap', async () => {
+  assert.equal(addExportBytes(MAX_EXPORT_BYTES - 1, 1), MAX_EXPORT_BYTES)
+  assert.throws(
+    () => addExportBytes(MAX_EXPORT_BYTES, 1),
+    { code: 'EXPORT_TOO_LARGE' },
+  )
+  await assert.doesNotReject(preflightExport(
+    [{ id: 'a', archived: true }],
+    fakePersistence({ artifacts: { a: '12345' } }),
+    { maximumBytes: 5 },
+  ))
+  await assert.rejects(preflightExport(
+    [{ id: 'a', archived: true }],
+    fakePersistence({ artifacts: { a: '123456' } }),
+    { maximumBytes: 5 },
+  ), { code: 'EXPORT_TOO_LARGE' })
+})
+
+test('bounds ZIP output until consumer demand resumes', async () => {
+  const output = createBackpressuredReadable({ maximumQueuedBytes: 2, highWaterMark: 1 })
+  await output.write(Buffer.from('aa'))
+  await output.write(Buffer.from('bb'))
+  let thirdSettled = false
+  const third = output.write(Buffer.from('cc')).then(() => { thirdSettled = true })
+
+  await Promise.resolve()
+  assert.equal(thirdSettled, false)
+  assert.ok(output.bufferedBytes() <= 2)
+  assert.equal(output.stream.read().toString(), 'aabb')
+  await third
+  assert.ok(output.bufferedBytes() <= 2)
+  output.end()
+  assert.equal((await collect(output.stream)).toString(), 'cc')
 })
