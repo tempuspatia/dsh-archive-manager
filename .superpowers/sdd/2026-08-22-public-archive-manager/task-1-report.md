@@ -29,6 +29,8 @@ The contract test was written before `lib/contracts.js` existed. Running it prod
 
 ## Fix round 1
 
+Commit: `50f2b48ebb9509fb69361de83dc1cbec15f6e152` — `fix: sanitize public archive errors`
+
 ### Changes
 
 - `lib/contracts.js`: `toPublicError` now recognizes only approved `ArchiveManagerError` codes and maps them to fixed safe messages; all unknown errors become a generic `INTERNAL_ERROR` response.
