@@ -150,6 +150,24 @@ test('preflights an oversized export before ZIP headers are written', async () =
   assert.equal(response.body.error.code, 'EXPORT_TOO_LARGE')
 })
 
+test('surfaces a safe retryable cleanup failure before ZIP headers are written', async () => {
+  const app = fakeRouter()
+  registerRoutes(app, fakeArchiveService(), {
+    async createExportStream() {
+      throw new ArchiveManagerError('EXPORT_CLEANUP_FAILED', '/private/snapshot retained')
+    },
+  })
+
+  const response = await app.post(
+    `${prefix}/export`,
+    { sessionIds: ['a'] },
+    { 'x-dsh-archive-manager': '1' },
+  )
+  assert.equal(response.status, 503)
+  assert.equal(response.body.error.code, 'EXPORT_CLEANUP_FAILED')
+  assert.equal(response.body.error.message, 'The temporary export snapshot could not be cleaned up safely.')
+})
+
 test('guards, bounds, and validates export requests before invoking the exporter', async () => {
   const app = fakeRouter()
   let exports = 0
@@ -306,15 +324,15 @@ test('aborts pending preflight before headers, stream construction, or snapshot 
   t.after(() => rm(root, { recursive: true, force: true }))
   const app = fakeRouter()
   const service = fakeArchiveService()
-  let inspectionStarted
-  const started = new Promise((resolve) => { inspectionStarted = resolve })
+  let rawReadStarted
+  const started = new Promise((resolve) => { rawReadStarted = resolve })
   let snapshotDirectory
   let streamConstructed = false
   service.persistence = {
+    supportsRawArtifacts: true,
     async list() { return [{ id: 'a' }] },
-    async locate() { return { path: '/managed/a/session.json' } },
-    async inspect() {
-      inspectionStarted()
+    async readRaw() {
+      rawReadStarted()
       return new Promise(() => {})
     },
   }

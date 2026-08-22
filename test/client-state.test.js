@@ -165,7 +165,101 @@ test('maps public error codes without exposing backend English in Chinese', asyn
     publicErrorMessage('EXPORT_TOO_LARGE', 'en'),
     'The selected sessions exceed the 2 GiB export limit.',
   )
+  assert.equal(
+    publicErrorMessage('EXPORT_STREAMING_UNSUPPORTED', 'zh'),
+    '此浏览器不支持流式导出。',
+  )
+  assert.equal(
+    publicErrorMessage('EXPORT_CLEANUP_FAILED', 'en'),
+    'Temporary export cleanup failed. Retry the export.',
+  )
   assert.equal(publicErrorMessage('UNKNOWN_CODE', 'zh'), '归档管理器遇到意外错误。')
+})
+
+test('refuses export before the POST when streaming file save is unsupported', async () => {
+  const { downloadExport } = await loadClientHelpers()
+  let fetched = false
+
+  await assert.rejects(downloadExport(['a'], {
+    showSaveFilePicker: undefined,
+    async fetch() { fetched = true },
+  }), { code: 'EXPORT_STREAMING_UNSUPPORTED' })
+
+  assert.equal(fetched, false)
+})
+
+test('opens a file on the user action and streams guarded export chunks without a blob', async () => {
+  const { downloadExport } = await loadClientHelpers()
+  const events = []
+  const chunks = []
+  const writable = {
+    async write(chunk) { chunks.push(Buffer.from(chunk)) },
+    async close() { events.push('close') },
+    async abort() { events.push('abort') },
+  }
+  const response = {
+    ok: true,
+    body: {
+      async pipeTo(destination) {
+        events.push('pipe')
+        await destination.write(Uint8Array.from([1, 2]))
+        await destination.write(Uint8Array.from([3]))
+        await destination.close()
+      },
+    },
+    async blob() { throw new Error('blob buffering must never happen') },
+  }
+  let request
+
+  await downloadExport(['a'], {
+    async showSaveFilePicker(options) {
+      events.push('picker')
+      assert.equal(options.suggestedName, 'dsh-archived-sessions.zip')
+      return {
+        async createWritable() {
+          events.push('writable')
+          return writable
+        },
+      }
+    },
+    async fetch(url, options) {
+      events.push('fetch')
+      request = { url, options }
+      return response
+    },
+  })
+
+  assert.deepEqual(events, ['picker', 'writable', 'fetch', 'pipe', 'close'])
+  assert.equal(Buffer.concat(chunks).toString('hex'), '010203')
+  assert.equal(request.url, '/plugins/dsh-archive-manager/export')
+  assert.deepEqual(JSON.parse(JSON.stringify(request.options)), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-dsh-archive-manager': '1' },
+    body: JSON.stringify({ sessionIds: ['a'] }),
+  })
+})
+
+test('aborts the chosen local file when the export stream fails', async () => {
+  const { downloadExport } = await loadClientHelpers()
+  let aborted = 0
+  const failure = new Error('stream failed')
+  const writable = {
+    async abort(error) {
+      aborted += 1
+      assert.equal(error, failure)
+    },
+  }
+
+  await assert.rejects(downloadExport(['a'], {
+    async showSaveFilePicker() {
+      return { async createWritable() { return writable } }
+    },
+    async fetch() {
+      return { ok: true, body: { async pipeTo() { throw failure } } }
+    },
+  }), failure)
+
+  assert.equal(aborted, 1)
 })
 
 test('assembles the bilingual Settings section through slots and locale services', async () => {

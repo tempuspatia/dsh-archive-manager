@@ -54,20 +54,23 @@ async function within(promise, message) {
 
 function fakePersistence({
   ids = ['a'],
-  artifacts = { a: '{"type":"session"}\n' },
-  inspectError,
-  locateError,
+  artifacts = {
+    a: {
+      meta: { id: 'a', version: 1, createdAt: 1, delegationDepth: 0 },
+      filename: 'session.jsonl',
+      content: '{"type":"session","version":1,"id":"a","createdAt":1,"delegationDepth":0}\n{"type":"turn/start","seq":0}\n',
+    },
+  },
+  readRawError,
+  supportsRawArtifacts = true,
 } = {}) {
   return {
+    supportsRawArtifacts,
     async list() {
       return ids.map((id) => ({ id, title: 'Old work' }))
     },
-    async locate(header) {
-      if (locateError) throw locateError
-      return { path: `/managed/${header.id}/session.json` }
-    },
-    async inspect(id) {
-      if (inspectError) throw inspectError
+    async readRaw(id) {
+      if (readRawError) throw readRawError
       return artifacts[id]
     },
   }
@@ -86,19 +89,27 @@ test('exports only selected artifacts with a manifest', async () => {
     version: 1,
     sessionIds: ['a'],
   })
-  assert.equal(strFromU8(entries['sessions/a/session.jsonl']), '{"type":"session"}\n')
+  const raw = strFromU8(entries['sessions/a/session.jsonl'])
+  assert.equal(raw, '{"type":"session","version":1,"id":"a","createdAt":1,"delegationDepth":0}\n{"type":"turn/start","seq":0}\n')
+  assert.deepEqual(JSON.parse(raw.split('\n')[0]), {
+    type: 'session',
+    version: 1,
+    id: 'a',
+    createdAt: 1,
+    delegationDepth: 0,
+  })
 })
 
-test('rejects more than 200 selected IDs before inspecting artifacts', async () => {
-  let inspected = 0
+test('rejects more than 200 selected IDs before reading raw artifacts', async () => {
+  let rawReads = 0
   const persistence = fakePersistence({ ids: Array.from({ length: 201 }, (_, index) => `s${index}`) })
-  persistence.inspect = async () => { inspected += 1 }
+  persistence.readRaw = async () => { rawReads += 1 }
 
   await assert.rejects(
     createExportStream(Array.from({ length: 201 }, (_, index) => ({ id: `s${index}`, archived: true })), persistence),
     { code: 'INVALID_SESSION_IDS' },
   )
-  assert.equal(inspected, 0)
+  assert.equal(rawReads, 0)
 })
 
 test('rejects path-like selected IDs before persistence access', async () => {
@@ -120,15 +131,24 @@ test('preflights stale artifacts before returning an export stream', async () =>
   )
 })
 
-test('preflights inspection and location failures as typed public-safe errors', async () => {
+test('requires the rc.8 raw-artifact capability and maps raw read failures safely', async () => {
   await assert.rejects(
-    createExportStream([{ id: 'a', archived: true }], fakePersistence({ inspectError: new Error('/secret/log') })),
-    { code: 'EXPORT_UNAVAILABLE' },
+    createExportStream([{ id: 'a', archived: true }], fakePersistence({ supportsRawArtifacts: false })),
+    { code: 'UNSUPPORTED_RUNTIME' },
   )
   await assert.rejects(
-    createExportStream([{ id: 'a', archived: true }], fakePersistence({ locateError: new Error('/secret/log') })),
+    createExportStream([{ id: 'a', archived: true }], fakePersistence({ readRawError: new Error('/secret/log') })),
     { code: 'EXPORT_UNAVAILABLE' },
   )
+})
+
+test('rejects a raw artifact that does not contain its DSH session header', async () => {
+  await assert.rejects(createExportStream(
+    [{ id: 'a', archived: true }],
+    fakePersistence({ artifacts: {
+      a: { meta: { id: 'a' }, filename: 'session.jsonl', content: '{"type":"turn/start","seq":0}\n' },
+    } }),
+  ), { code: 'EXPORT_UNAVAILABLE' })
 })
 
 test('enforces the exact 2 GiB boundary and aggregate preflight cap', async () => {
@@ -137,16 +157,17 @@ test('enforces the exact 2 GiB boundary and aggregate preflight cap', async () =
     () => addExportBytes(MAX_EXPORT_BYTES, 1),
     { code: 'EXPORT_TOO_LARGE' },
   )
+  const content = '{"type":"session","id":"a"}\n'
   const snapshot = await preflightExport(
     [{ id: 'a', archived: true }],
-    fakePersistence({ artifacts: { a: '12345' } }),
-    { maximumBytes: 5 },
+    fakePersistence({ artifacts: { a: { meta: { id: 'a' }, filename: 'session.jsonl', content } } }),
+    { maximumBytes: Buffer.byteLength(content) },
   )
   await snapshot.cleanup()
   await assert.rejects(preflightExport(
     [{ id: 'a', archived: true }],
-    fakePersistence({ artifacts: { a: '123456' } }),
-    { maximumBytes: 5 },
+    fakePersistence({ artifacts: { a: { meta: { id: 'a' }, filename: 'session.jsonl', content: `${content}x` } } }),
+    { maximumBytes: Buffer.byteLength(content) },
   ), { code: 'EXPORT_TOO_LARGE' })
 })
 
@@ -170,13 +191,18 @@ test('bounds ZIP output until consumer demand resumes', async () => {
 test('exports immutable staged bytes when persistence changes after preflight', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-export-test-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  let inspected = 0
+  let rawReads = 0
   let snapshotDirectory
-  const persistence = fakePersistence({ artifacts: { a: 'before-change\n' } })
-  persistence.inspect = async () => {
-    inspected += 1
-    if (inspected === 1) return 'before-change\n'
-    throw new Error('second inspection must not happen')
+  const content = '{"type":"session","version":1,"id":"a","createdAt":1,"delegationDepth":0}\nbefore-change\n'
+  const persistence = fakePersistence()
+  persistence.readRaw = async () => {
+    rawReads += 1
+    if (rawReads === 1) return {
+      meta: { id: 'a', version: 1, createdAt: 1, delegationDepth: 0 },
+      filename: 'session.jsonl',
+      content,
+    }
+    throw new Error('second raw read must not happen')
   }
 
   const { stream } = await createExportStream([{ id: 'a', archived: true }], persistence, {
@@ -185,19 +211,19 @@ test('exports immutable staged bytes when persistence changes after preflight', 
   })
   const entries = unzipSync(await collect(stream))
 
-  assert.equal(inspected, 1)
-  assert.equal(strFromU8(entries['sessions/a/session.jsonl']), 'before-change\n')
+  assert.equal(rawReads, 1)
+  assert.equal(strFromU8(entries['sessions/a/session.jsonl']), content)
   await waitForMissing(snapshotDirectory)
 })
 
-test('removes a partially staged snapshot when preflight inspection fails', async (t) => {
+test('removes a partially staged snapshot when a raw artifact read fails', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-export-test-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   let snapshotDirectory
 
   await assert.rejects(createExportStream(
     [{ id: 'a', archived: true }],
-    fakePersistence({ inspectError: new Error('temporary source failure') }),
+    fakePersistence({ readRawError: new Error('temporary source failure') }),
     { temporaryDirectory: root, onSnapshotDirectory: (directory) => { snapshotDirectory = directory } },
   ), { code: 'EXPORT_UNAVAILABLE' })
 
@@ -212,7 +238,13 @@ test('cancelling a stalled export wakes producer work and removes its snapshot',
   const settled = new Promise((resolve) => { producerSettled = resolve })
   const { stream } = await createExportStream(
     [{ id: 'a', archived: true }],
-    fakePersistence({ artifacts: { a: 'x'.repeat(2 * 1024 * 1024) } }),
+    fakePersistence({ artifacts: {
+      a: {
+        meta: { id: 'a' },
+        filename: 'session.jsonl',
+        content: `{"type":"session","id":"a"}\n${'x'.repeat(2 * 1024 * 1024)}`,
+      },
+    } }),
     {
       temporaryDirectory: root,
       onSnapshotDirectory: (directory) => { snapshotDirectory = directory },
@@ -224,6 +256,57 @@ test('cancelling a stalled export wakes producer work and removes its snapshot',
   stream.destroy()
   await settled
   await waitForMissing(snapshotDirectory)
+})
+
+test('retries snapshot cleanup before completing a successful export', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-export-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let cleanupAttempts = 0
+  let snapshotDirectory
+  const { stream } = await createExportStream(
+    [{ id: 'a', archived: true }],
+    fakePersistence(),
+    {
+      temporaryDirectory: root,
+      onSnapshotDirectory: (directory) => { snapshotDirectory = directory },
+      fileOperations: {
+        ...fsPromises,
+        async rm(path, options) {
+          cleanupAttempts += 1
+          if (cleanupAttempts === 1) throw new Error('temporary cleanup failure')
+          return fsPromises.rm(path, options)
+        },
+      },
+    },
+  )
+
+  await collect(stream)
+
+  assert.equal(cleanupAttempts, 2)
+  await assert.rejects(access(snapshotDirectory), { code: 'ENOENT' })
+})
+
+test('fails the export observably when snapshot cleanup cannot succeed', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-export-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  let cleanupAttempts = 0
+  const { stream } = await createExportStream(
+    [{ id: 'a', archived: true }],
+    fakePersistence(),
+    {
+      temporaryDirectory: root,
+      fileOperations: {
+        ...fsPromises,
+        async rm() {
+          cleanupAttempts += 1
+          throw new Error('/private/snapshot cleanup failed')
+        },
+      },
+    },
+  )
+
+  await assert.rejects(collect(stream), { code: 'EXPORT_CLEANUP_FAILED' })
+  assert.equal(cleanupAttempts, 3)
 })
 
 test('cancelling delayed snapshot creation removes the directory created after cancellation', async (t) => {

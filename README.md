@@ -33,9 +33,9 @@ If DSH cannot safely retire a live session, deletion remains pending and is retr
 
 ## Privacy and safety / 隐私与安全
 
-The browser receives only session ID, title, creation time, workspace ID/name, and archive status. It never receives raw filesystem paths, messages, tool output, credentials, or raw logs. All routes are loopback-local and namespaced under `/plugins/dsh-archive-manager/`.
+During ordinary UI use, the browser receives only session ID, title, creation time, workspace ID/name, and archive status; it never receives raw filesystem paths, messages, tool output, credentials, or raw logs. Export is the explicit exception: after you choose a local destination, the selected backend-owned raw logs are streamed directly into that file through the browser without buffering the complete ZIP in memory. All routes are loopback-local and namespaced under `/plugins/dsh-archive-manager/`.
 
-浏览器仅会收到会话 ID、标题、创建时间、工作区 ID/名称和归档状态。它不会收到原始文件系统路径、消息、工具输出、凭据或原始日志。所有路由仅在本机使用，并位于 `/plugins/dsh-archive-manager/` 命名空间下。
+在普通界面操作中，浏览器仅会收到会话 ID、标题、创建时间、工作区 ID/名称和归档状态；它不会收到原始文件系统路径、消息、工具输出、凭据或原始日志。导出是明确的例外：选择本地保存位置后，选中会话由后端持有的原始日志会通过浏览器直接流式写入该文件，不会在内存中缓冲完整 ZIP。所有路由仅在本机使用，并位于 `/plugins/dsh-archive-manager/` 命名空间下。
 
 Export a backup before permanently deleting important sessions. / 永久删除重要会话前，请先导出备份。
 
