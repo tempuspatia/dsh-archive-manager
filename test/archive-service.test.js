@@ -1,11 +1,29 @@
 import assert from 'node:assert/strict'
-import { access, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 import { ArchiveService } from '../lib/archive-service.js'
 import { fakeRuntime, memoryPendingStore } from './helpers/fake-runtime.js'
+
+async function loadClientHelpers() {
+  const source = await readFile(new URL('../lib/client.js', import.meta.url), 'utf8')
+  let clientModule
+  const window = {
+    __ModuleLoader__: {
+      load(definition) {
+        clientModule = definition.factory((specifier) => {
+          if (specifier === 'react/jsx-runtime' || specifier === 'react') return {}
+          throw new Error(`Unexpected client dependency: ${specifier}`)
+        })
+      },
+    },
+  }
+  runInNewContext(source, { window })
+  return clientModule
+}
 
 async function createArchivedArtifact(t, id, {
   root = undefined,
@@ -70,6 +88,85 @@ test('projects a stale archived ID as an unavailable session', async () => {
       archived: true,
     }],
   })
+})
+
+test('projects the latest rc.8 session title event for title search without leaking its payload', async () => {
+  const service = new ArchiveService(fakeRuntime({
+    archived: ['a'],
+    sessions: [{
+      version: 0,
+      id: 'a',
+      createdAt: 1_777_000_000_000,
+      cwd: '/private/project',
+    }],
+    inspections: {
+      a: {
+        meta: {
+          version: 0,
+          id: 'a',
+          createdAt: 1_777_000_000_000,
+          cwd: '/private/project',
+        },
+        events: [
+          {
+            type: 'session/title',
+            seq: 4,
+            time: 1_777_000_001_000,
+            data: {
+              title: 'First private draft',
+              messageSeqs: [0],
+              source: { kind: 'fallback' },
+            },
+          },
+          {
+            type: 'session/title',
+            seq: 9,
+            time: 1_777_000_002_000,
+            data: {
+              title: 'Quarterly launch plan',
+              messageSeqs: [],
+              source: { kind: 'user' },
+              internalPath: '/private/project/secret.txt',
+            },
+          },
+        ],
+      },
+    },
+  }), memoryPendingStore())
+
+  const state = await service.list()
+  const { filterSessions } = await loadClientHelpers()
+
+  assert.equal(state.sessions[0].title, 'Quarterly launch plan')
+  assert.deepEqual(Array.from(filterSessions(state.sessions, 'quarterly'), (row) => row.id), ['a'])
+  assert.equal(JSON.stringify(state).includes('/private/project'), false)
+  assert.equal(JSON.stringify(state).includes('messageSeqs'), false)
+})
+
+test('falls back safely when an archived title inspection is unavailable', async () => {
+  const service = new ArchiveService(fakeRuntime({
+    archived: ['a'],
+    sessions: [{ id: 'a' }],
+    inspectError: new Error('failed reading /private/project/session.jsonl.zstd'),
+  }), memoryPendingStore())
+
+  assert.equal((await service.list()).sessions[0].title, 'Unavailable session')
+})
+
+test('hides a pending deletion while a stale unarchive safely cancels it', async () => {
+  const pending = memoryPendingStore(['a'])
+  const runtime = fakeRuntime({
+    archived: ['a', 'b'],
+    sessions: [{ id: 'a', title: 'Pending' }, { id: 'b', title: 'Visible' }],
+  })
+  const service = new ArchiveService(runtime, pending)
+
+  assert.deepEqual((await service.list()).sessions.map((row) => row.id), ['b'])
+
+  await service.unarchive(['a'])
+
+  assert.deepEqual(runtime.workspaceRegistry.state.archivedSessionIds, ['b'])
+  assert.deepEqual(await pending.list(), [])
 })
 
 test('unarchives only selected IDs and cancels their pending deletion', async () => {
@@ -138,6 +235,105 @@ test('deletes only the selected cold rc.8 zstd artifact through persistence', as
   await assert.rejects(access(artifactA.directory))
   await access(artifactB.directory)
   assert.deepEqual(runtime.workspaceRegistry.state.archivedSessionIds, ['b'])
+})
+
+test('cleans rc.8 workspace accounting and runtime caches after physical deletion', async (t) => {
+  const artifact = await createArchivedArtifact(t, 'a')
+  const registryCaches = {
+    headers: new Map([['a', { id: 'a' }], ['b', { id: 'b' }]]),
+    sessionPaths: new Map([['a', '/project'], ['b', '/project']]),
+    invalidSessionPaths: new Map([['a', 'stale'], ['b', 'stale']]),
+  }
+  const prepared = new Set(['a', 'b'])
+  const persistenceCoordinator = {
+    states: new Map([['a', { cursor: 1 }], ['b', { cursor: 1 }]]),
+    preparations: {
+      invalidate(id) {
+        prepared.delete(String(id))
+      },
+    },
+  }
+  const projectionTable = new Map([['a', { rows: {} }], ['b', { rows: {} }]])
+  const runtime = fakeRuntime({
+    archived: ['a', 'b'],
+    sessions: [{ id: 'a' }, { id: 'b' }],
+    locations: { a: { path: artifact.path } },
+    managedSessionRoot: artifact.root,
+    workspaces: [{
+      id: 'workspace-a',
+      title: 'Project',
+      sessionIds: ['a', 'b'],
+    }],
+    registryCaches,
+    persistenceCoordinator,
+    sessionProjectionCache: { table: projectionTable },
+  })
+
+  const result = await new ArchiveService(runtime, memoryPendingStore()).delete(['a'])
+
+  assert.deepEqual(result, { succeeded: ['a'], pending: [], failed: [] })
+  assert.deepEqual(runtime.workspaceRegistry.list()[0].sessionIds, ['b'])
+  assert.deepEqual(runtime.workspaceRegistry.state.archivedSessionIds, ['b'])
+  for (const cache of Object.values(registryCaches)) {
+    assert.equal(cache.has('a'), false)
+    assert.equal(cache.has('b'), true)
+  }
+  assert.equal(persistenceCoordinator.states.has('a'), false)
+  assert.equal(persistenceCoordinator.states.has('b'), true)
+  assert.equal(prepared.has('a'), false)
+  assert.equal(prepared.has('b'), true)
+  assert.equal(projectionTable.has('a'), false)
+  assert.equal(projectionTable.has('b'), true)
+})
+
+test('reports selected bulk deletion outcomes without exposing artifact paths', async (t) => {
+  const artifact = await createArchivedArtifact(t, 'a')
+  const runtime = fakeRuntime({
+    archived: ['a', 'b'],
+    sessions: [{ id: 'a' }, { id: 'b' }],
+    resident: ['b'],
+    disposeSucceeds: false,
+    locations: { a: { path: artifact.path } },
+    managedSessionRoot: artifact.root,
+  })
+
+  const result = await new ArchiveService(runtime, memoryPendingStore()).delete(['a', 'b', 'missing'])
+
+  assert.deepEqual(result, {
+    succeeded: ['a'],
+    pending: ['b'],
+    failed: [{
+      id: 'missing',
+      code: 'SESSION_NOT_ARCHIVED',
+      message: 'The selected session is no longer archived.',
+    }],
+  })
+  assert.equal(JSON.stringify(result).includes(artifact.root), false)
+})
+
+test('deletes every archived session when the full archive selection is submitted', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-all-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const artifactA = await createArchivedArtifact(t, 'a', { root })
+  const artifactB = await createArchivedArtifact(t, 'b', { root })
+  const runtime = fakeRuntime({
+    archived: ['a', 'b'],
+    sessions: [{ id: 'a' }, { id: 'b' }],
+    locations: {
+      a: { path: artifactA.path },
+      b: { path: artifactB.path },
+    },
+    managedSessionRoot: root,
+  })
+
+  const result = await new ArchiveService(runtime, memoryPendingStore()).delete(
+    runtime.workspaceRegistry.state.archivedSessionIds,
+  )
+
+  assert.deepEqual(result, { succeeded: ['a', 'b'], pending: [], failed: [] })
+  assert.deepEqual(runtime.workspaceRegistry.state.archivedSessionIds, [])
+  await assert.rejects(access(artifactA.directory))
+  await assert.rejects(access(artifactB.directory))
 })
 
 test('accepts the shortest rc.8 project key derived from header cwd', async (t) => {

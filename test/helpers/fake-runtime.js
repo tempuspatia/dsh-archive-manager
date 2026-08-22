@@ -6,14 +6,29 @@ export function fakeRuntime({
   resident = [],
   disposeSucceeds = true,
   locations = {},
+  inspections = {},
   listError,
+  inspectError,
   locateError,
   managedSessionRoot,
   onLocate,
   idleError,
+  registryCaches = {},
+  persistenceCoordinator,
+  sessionProjectionCache,
 } = {}) {
+  const workspaceEntities = workspaces.map((workspace) => ({
+    ...workspace,
+    sessionIds: [...workspace.sessionIds],
+    async detachSession(sessionId) {
+      this.sessionIds = this.sessionIds.filter((id) => String(id) !== String(sessionId))
+    },
+  }))
   const workspaceRegistry = {
     state: { archivedSessionIds: [...archived] },
+    headers: registryCaches.headers,
+    sessionPaths: registryCaches.sessionPaths,
+    invalidSessionPaths: registryCaches.invalidSessionPaths,
     setStateCalls: 0,
     get archivedSessionIds() {
       return this.state.archivedSessionIds
@@ -24,7 +39,7 @@ export function fakeRuntime({
       this.state = nextState
     },
     list() {
-      return workspaces.map((workspace) => ({ ...workspace }))
+      return workspaceEntities
     },
   }
 
@@ -82,6 +97,11 @@ export function fakeRuntime({
       onLocate?.(workspaceRegistry)
       return locations[String(header.id)]
     },
+    async inspect(id) {
+      if (inspectError) throw inspectError
+      return inspections[String(id)]
+    },
+    coordinator: persistenceCoordinator,
   }
 
   return {
@@ -95,6 +115,7 @@ export function fakeRuntime({
     get(key) {
       if (key === 'sessions') return sessionService
       if (key === 'agents') return agentService
+      if (key === 'sessionProjectionCache') return sessionProjectionCache
     },
   }
 }
