@@ -1,18 +1,61 @@
 {
   "name": "dsh-archive-manager",
-  "private": true,
+  "version": "0.1.0",
+  "description": "Manage archived DeepSeek Harness sessions safely from the Web settings page.",
+  "license": "MIT",
+  "author": "tempuspatia",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tempuspatia/dsh-archive-manager.git"
+  },
+  "homepage": "https://github.com/tempuspatia/dsh-archive-manager#readme",
+  "bugs": {
+    "url": "https://github.com/tempuspatia/dsh-archive-manager/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "archive",
+    "sessions",
+    "web-ui"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22"
   },
   "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/*.js",
+    "cordis.yml",
+    "README.md",
+    "CONTRIBUTING.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
   "dsh": {
-    "client": "./lib/client.js"
+    "bundle": {
+      "patch": "./cordis.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-locale"
+      ],
+      "platform": "web",
+      "immediately": true
+    }
   },
   "scripts": {
     "test": "node --test",
     "lint": "for file in lib/*.js; do node --check \"$file\" || exit $?; done",
-    "validate:manifest": "node --input-type=module -e \"import fs from 'node:fs'; import p from './package.json' with { type: 'json' }; if (p.name !== 'dsh-archive-manager' || p.main !== './lib/index.js' || p.dsh?.client !== './lib/client.js' || !fs.existsSync('cordis.yml')) process.exit(1)\""
+    "validate:manifest": "node --input-type=module -e \"import fs from 'node:fs'; import p from './package.json' with { type: 'json' }; if (p.name !== 'dsh-archive-manager' || p.main !== './lib/index.js' || p.exports?.['./client'] !== './lib/client.js' || p.dsh?.client?.platform !== 'web' || !fs.existsSync('cordis.yml')) process.exit(1)\"",
+    "validate:package": "node --input-type=module -e \"import fs from 'node:fs'; import p from './package.json' with { type: 'json' }; const required = p.name === 'dsh-archive-manager' && p.version === '0.1.0' && p.type === 'module' && p.license === 'MIT' && p.engines?.node === '>=22' && p.main === './lib/index.js' && p.exports?.['.'] === './lib/index.js' && p.exports?.['./client'] === './lib/client.js' && p.dsh?.bundle?.patch === './cordis.yml' && p.dsh?.client?.platform === 'web' && p.repository?.url === 'git+https://github.com/tempuspatia/dsh-archive-manager.git'; const files = ['./lib/index.js', './lib/client.js', './cordis.yml', './README.md', './CONTRIBUTING.md', './SECURITY.md', './LICENSE']; if (!required || files.some((file) => !fs.existsSync(file))) process.exit(1)\""
   },
   "dependencies": {
     "fflate": "0.8.2"
