@@ -35,3 +35,13 @@ test('does not expose unknown error paths or content markers', () => {
     message: 'Unexpected archive manager error.',
   })
 })
+
+test('maps an export size failure without exposing artifact details', () => {
+  assert.deepEqual(
+    toPublicError(new ArchiveManagerError('EXPORT_TOO_LARGE', '/private/session.json is too large')),
+    {
+      code: 'EXPORT_TOO_LARGE',
+      message: 'Selected archived artifacts exceed the 2 GiB export limit.',
+    },
+  )
+})
