@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 
@@ -76,16 +76,17 @@ function fakeArchiveService() {
 }
 
 async function waitForMissing(path) {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  const deadline = Date.now() + 1_000
+  while (Date.now() < deadline) {
     try {
       await access(path)
     } catch (error) {
       if (error?.code === 'ENOENT') return
       throw error
     }
-    await new Promise((resolve) => setImmediate(resolve))
+    await new Promise((resolve) => setTimeout(resolve, 5))
   }
-  await access(path)
+  throw new Error('Snapshot directory cleanup timed out.')
 }
 
 test('rejects an unguarded delete and forwards a guarded delete', async () => {
@@ -457,6 +458,83 @@ test('derives rc.8 storage from the persistence root and DSH_HOME when config is
     'dsh-archive-manager',
     'pending-deletions.json',
   ), 'utf8')), { version: 3, records: [] })
+})
+
+test('expands a literal ~/ DSH_HOME to one stable plugin-data root across cwd changes', async (t) => {
+  const expectedHome = await mkdtemp(join(homedir(), '.dsh-archive-manager-tilde-'))
+  const workRoot = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-cwd-'))
+  const managedRoot = join(workRoot, 'sessions')
+  const cwdA = join(workRoot, 'cwd-a')
+  const cwdB = join(workRoot, 'cwd-b')
+  await Promise.all([
+    mkdir(managedRoot),
+    mkdir(cwdA),
+    mkdir(cwdB),
+  ])
+  t.after(() => rm(expectedHome, { recursive: true, force: true }))
+  t.after(() => rm(workRoot, { recursive: true, force: true }))
+  const originalCwd = process.cwd()
+  const priorDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = `~/${basename(expectedHome)}`
+
+  async function leavePending(id, archivedSessionIds) {
+    const routes = new Map()
+    const services = new Map([
+      ['webServer', { register(route) { routes.set(route.path, route.handler) } }],
+      ['workspaceRegistry', {
+        state: { archivedSessionIds },
+        async setState(state) { this.state = state },
+        list() { return [] },
+      }],
+      ['sessionPersistence', {
+        root: managedRoot,
+        async list() { return [] },
+        async locate() {},
+        async inspect() {},
+      }],
+      ['sessions', { get() { return undefined } }],
+      ['agents', { get() { return undefined } }],
+    ])
+    apply({
+      get(key) { return services.get(key) },
+      on() {},
+    })
+    const response = {
+      writeHead(status) { this.status = status },
+      end(body) { this.body = JSON.parse(body) },
+    }
+    await routes.get(`${prefix}/delete`)({
+      method: 'POST',
+      headers: { 'x-dsh-archive-manager': '1' },
+      body: { sessionIds: [id] },
+    }, response)
+    assert.equal(response.status, 200)
+    assert.deepEqual(response.body.pending, [id])
+  }
+
+  try {
+    process.chdir(cwdA)
+    await leavePending('a', ['a'])
+    process.chdir(cwdB)
+    await leavePending('b', ['a', 'b'])
+  } finally {
+    process.chdir(originalCwd)
+    if (priorDshHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = priorDshHome
+  }
+
+  assert.deepEqual(JSON.parse(await readFile(join(
+    expectedHome,
+    'plugin-data',
+    'dsh-archive-manager',
+    'pending-deletions.json',
+  ), 'utf8')), {
+    version: 3,
+    records: [
+      { id: 'a', phase: 'prepared' },
+      { id: 'b', phase: 'prepared' },
+    ],
+  })
 })
 
 test('does not register routes for relative or empty host storage configuration', () => {

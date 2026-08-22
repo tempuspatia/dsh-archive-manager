@@ -64,3 +64,30 @@ A legacy version 2 record already in a post-removal phase has no project-scoped
 directory to prove. If its persistence header is also gone, recovery deliberately
 leaves it pending instead of guessing from the opaque id. New version 3 records
 carry the validated relative directory and recover normally.
+
+## Post-review fix round
+
+- Mirrored rc.8 home expansion for literal `~`, `~/`, and `~\` values before
+  resolving `$DSH_HOME`.
+- Added a regression that changes cwd between two plugin mounts while using a
+  literal `~/...` home and proves both pending writes reach one home-relative
+  `plugin-data/dsh-archive-manager` store. It failed against the old resolver
+  because each cwd received a different literal-tilde directory, then passed
+  after the fix.
+- Replaced the export snapshot cleanup helper's final filesystem probe with a
+  one-second condition wait that returns immediately on `ENOENT` and throws an
+  explicit timeout if cleanup is never observed.
+
+Post-review verification:
+
+- `node --test test/host-routes.test.js`: 14 passed, 0 failed, run twice.
+- Backend/package suite excluding concurrent Task 5 client tests: 61 passed,
+  0 failed.
+- `npm run lint`, `npm run validate:manifest`, and
+  `npm run validate:package`: passed.
+- `npm pack --dry-run --json`: passed; 12 package entries, no bundled packages.
+- Scoped `git diff --check`: passed.
+- A complete-suite run was attempted and reached 68 passes plus three failures
+  in concurrently added Task 5 client tests whose helper exports had not landed
+  yet. Those UI files were not modified in this remediation; the combined suite
+  is to be rerun after the Task 5 commit.
