@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { access, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -14,7 +14,7 @@ async function createArchivedArtifact(t, id) {
   const path = join(directory, 'session.json')
   await writeFile(path, '{}')
   t.after(() => rm(root, { recursive: true, force: true }))
-  return { directory, path }
+  return { root, directory, path }
 }
 
 test('projects only archived sessions with workspace metadata', async () => {
@@ -124,6 +124,7 @@ test('deletes only the selected cold archived artifact through persistence', asy
       a: { path: artifactA.path },
       b: { path: artifactB.path },
     },
+    managedSessionRoot: artifactA.root,
   })
 
   const result = await new ArchiveService(runtime, memoryPendingStore()).delete(['a'])
@@ -164,6 +165,7 @@ test('sweeps a still-archived pending record after a safe restart', async (t) =>
     archived: ['a'],
     sessions: [{ id: 'a' }],
     locations: { a: { path: artifact.path } },
+    managedSessionRoot: artifact.root,
   })
 
   await new ArchiveService(runtime, pending).sweepPending()
@@ -171,4 +173,105 @@ test('sweeps a still-archived pending record after a safe restart', async (t) =>
   assert.deepEqual(await pending.list(), [])
   assert.deepEqual(runtime.workspaceRegistry.state.archivedSessionIds, [])
   await assert.rejects(access(artifact.directory))
+})
+
+test('defers a hostile located artifact outside the managed session root', async (t) => {
+  const managed = await createArchivedArtifact(t, 'managed')
+  const hostile = await createArchivedArtifact(t, 'a')
+  const pending = memoryPendingStore()
+  const result = await new ArchiveService(fakeRuntime({
+    archived: ['a'],
+    sessions: [{ id: 'a' }],
+    locations: { a: { path: hostile.path } },
+    managedSessionRoot: managed.root,
+  }), pending).delete(['a'])
+
+  assert.deepEqual(result, { succeeded: [], pending: ['a'], failed: [] })
+  await access(hostile.directory)
+})
+
+test('does not cancel a resident session when pending persistence fails', async () => {
+  const runtime = fakeRuntime({ archived: ['a'], resident: ['a'] })
+  const result = await new ArchiveService(runtime, memoryPendingStore([], {
+    addError: new Error('pending store unavailable'),
+  })).delete(['a'])
+
+  assert.deepEqual(result, {
+    succeeded: [],
+    pending: [],
+    failed: [{
+      id: 'a',
+      code: 'PENDING_STORE_UNAVAILABLE',
+      message: 'Deletion could not be deferred safely.',
+    }],
+  })
+  assert.deepEqual(runtime.lifecycle.cancelledIds, [])
+  assert.equal(runtime.isResident('a'), true)
+})
+
+test('flushes a cancelled resident session before deferring an idle failure', async () => {
+  const pending = memoryPendingStore()
+  const runtime = fakeRuntime({
+    archived: ['a'],
+    resident: ['a'],
+    idleError: new Error('idle failed'),
+  })
+
+  const result = await new ArchiveService(runtime, pending).delete(['a'])
+
+  assert.deepEqual(result, { succeeded: [], pending: ['a'], failed: [] })
+  assert.deepEqual(runtime.lifecycle.cancelledIds, ['a'])
+  assert.deepEqual(runtime.lifecycle.flushedIds, ['a'])
+})
+
+test('defers a symlink escape from the managed session root', async (t) => {
+  const managed = await createArchivedArtifact(t, 'managed')
+  const outside = await createArchivedArtifact(t, 'a')
+  const escapedDirectory = join(managed.root, 'a')
+  await symlink(outside.directory, escapedDirectory)
+  const pending = memoryPendingStore()
+  const result = await new ArchiveService(fakeRuntime({
+    archived: ['a'],
+    sessions: [{ id: 'a' }],
+    locations: { a: { path: join(escapedDirectory, 'session.json') } },
+    managedSessionRoot: managed.root,
+  }), pending).delete(['a'])
+
+  assert.deepEqual(result, { succeeded: [], pending: ['a'], failed: [] })
+  await access(outside.directory)
+})
+
+test('sweeps a post-removal pending phase without a persistence header', async (t) => {
+  const artifact = await createArchivedArtifact(t, 'a')
+  await rm(artifact.directory, { recursive: true })
+  const pending = memoryPendingStore([{ id: 'a', phase: 'removing-files' }])
+  const runtime = fakeRuntime({
+    archived: ['a'],
+    managedSessionRoot: artifact.root,
+  })
+
+  await new ArchiveService(runtime, pending).sweepPending()
+
+  assert.deepEqual(runtime.workspaceRegistry.state.archivedSessionIds, [])
+  assert.deepEqual(await pending.list(), [])
+})
+
+test('cancels a pending deletion when archive membership changes before removal', async (t) => {
+  const artifact = await createArchivedArtifact(t, 'a')
+  const pending = memoryPendingStore()
+  const runtime = fakeRuntime({
+    archived: ['a'],
+    sessions: [{ id: 'a' }],
+    locations: { a: { path: artifact.path } },
+    managedSessionRoot: artifact.root,
+    onLocate(registry) {
+      registry.state = { ...registry.state, archivedSessionIds: [] }
+    },
+  })
+
+  const result = await new ArchiveService(runtime, pending).delete(['a'])
+
+  assert.equal(result.failed[0].code, 'SESSION_NOT_ARCHIVED')
+  assert.deepEqual(await pending.list(), [])
+  await access(artifact.directory)
 })

@@ -17,7 +17,7 @@
 - Never accept filesystem paths or edit `workspace.json` directly.
 - Guard every mutation with `x-dsh-archive-manager: 1`, JSON validation, archived-membership validation, and a 500-ID maximum.
 - Delete only archived sessions; use DSH lifecycle disposal for resident sessions and defer deletion if safe disposal cannot be verified.
-- Store pending IDs only at `$DSH_HOME/plugin-data/dsh-archive-manager/pending-deletions.json`.
+- Store durable pending-deletion records (opaque ID plus deletion phase only) at `$DSH_HOME/plugin-data/dsh-archive-manager/pending-deletions.json`.
 - Export only selected artifacts into a streamed ZIP; do not retain a backup on disk.
 - Include English and Simplified Chinese UI and README text, an MIT license, Node 22 CI, and public GitHub distribution.
 
@@ -165,7 +165,7 @@ git commit -m "feat: list and restore archived sessions"
 - Modify: `lib/archive-service.js`, `test/archive-service.test.js`
 
 **Interfaces:**
-- `createPendingStore({ dataDirectory })` has `list()`, `addMany(ids)`, `removeMany(ids)` and atomic JSON replacement.
+- `createPendingStore({ dataDirectory })` has `list()`, `listRecords()`, `addMany(ids)`, `setPhaseMany(ids, phase)`, and `removeMany(ids)` with atomic JSON replacement.
 - `delete(ids)` returns `{ succeeded, pending, failed }`, with `failed` entries shaped as `{ id, code, message }`.
 
 - [ ] **Step 1: Write the failing cold-session delete test.**
@@ -212,7 +212,7 @@ test('sweeps a still-archived pending record after a safe restart', async () => 
 Run RED: `npm test -- test/archive-service.test.js --test-name-pattern='defers|sweeps'`
 Expected: FAIL because deferred recovery is missing.
 
-Write `{ version: 1, sessionIds: [] }` to a temporary sibling file then rename it over the queue. A sweep skips IDs no longer archived and retains records that still cannot be safely disposed.
+Write `{ version: 2, records: [{ id, phase }] }` to a temporary sibling file then rename it over the queue. Persist `prepared` before any cancellation or deletion, then `removing-files` before physical removal and `files-removed` after absence is confirmed. A sweep skips IDs no longer archived, retains records that still cannot be safely disposed, and can clear an archived registry ghost after a completed removal even if persistence no longer lists the header. The resolved artifact must realpath under the configured managed session root and match `<root>/<opaque-id>/session.json`; any other location, including a symlink escape, remains pending.
 
 Run GREEN: `npm test -- test/archive-service.test.js`
 Expected: PASS.

@@ -8,6 +8,9 @@ export function fakeRuntime({
   locations = {},
   listError,
   locateError,
+  managedSessionRoot,
+  onLocate,
+  idleError,
 } = {}) {
   const workspaceRegistry = {
     state: { archivedSessionIds: [...archived] },
@@ -26,6 +29,7 @@ export function fakeRuntime({
   }
 
   const residentIds = new Set(resident.map(String))
+  const lifecycle = { cancelledIds: [], flushedIds: [] }
   const residentSessions = new Map(
     [...residentIds].map((id) => [id, { id }]),
   )
@@ -38,8 +42,12 @@ export function fakeRuntime({
   )
   const agents = new Map(
     [...residentIds].map((id) => [id, {
-      cancel() {},
-      async whenIdle() {},
+      cancel() {
+        lifecycle.cancelledIds.push(id)
+      },
+      async whenIdle() {
+        if (idleError) throw idleError
+      },
       scope: { async dispose() {} },
     }]),
   )
@@ -50,7 +58,9 @@ export function fakeRuntime({
     get(id) {
       return residentSessions.get(String(id))
     },
-    async flush() {},
+    async flush(session) {
+      lifecycle.flushedIds.push(String(session.id))
+    },
     store: sessionEntries,
   }
   const agentService = {
@@ -69,12 +79,18 @@ export function fakeRuntime({
     },
     async locate(header) {
       if (locateError) throw locateError
+      onLocate?.(workspaceRegistry)
       return locations[String(header.id)]
     },
   }
 
   return {
     workspaceRegistry,
+    managedSessionRoot,
+    lifecycle,
+    isResident(id) {
+      return residentSessions.has(String(id))
+    },
     sessionPersistence: persistence,
     get(key) {
       if (key === 'sessions') return sessionService
@@ -83,19 +99,29 @@ export function fakeRuntime({
   }
 }
 
-export function memoryPendingStore(initialIds = [], { removeError, addError } = {}) {
-  const ids = new Set(initialIds)
+export function memoryPendingStore(initialRecords = [], { removeError, addError, setPhaseError } = {}) {
+  const records = new Map(initialRecords.map((record) => {
+    if (typeof record === 'string') return [record, 'prepared']
+    return [String(record.id), record.phase]
+  }))
   return {
     async list() {
-      return [...ids]
+      return [...records.keys()]
+    },
+    async listRecords() {
+      return [...records].map(([id, phase]) => ({ id, phase }))
     },
     async removeMany(sessionIds) {
       if (removeError) throw removeError
-      for (const id of sessionIds) ids.delete(id)
+      for (const id of sessionIds) records.delete(id)
     },
     async addMany(sessionIds) {
       if (addError) throw addError
-      for (const id of sessionIds) ids.add(id)
+      for (const id of sessionIds) records.set(id, records.get(id) ?? 'prepared')
+    },
+    async setPhaseMany(sessionIds, phase) {
+      if (setPhaseError) throw setPhaseError
+      for (const id of sessionIds) records.set(id, phase)
     },
   }
 }
