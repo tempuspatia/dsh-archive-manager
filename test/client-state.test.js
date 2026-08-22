@@ -112,3 +112,111 @@ test('exposes bilingual labels for the Settings registration and actions', async
   assert.equal(locales.en.delete, 'Delete')
   assert.equal(locales.zh.delete, '删除')
 })
+
+test('reports delete outcome counts and alerts for pending or failed sessions', async () => {
+  const { describeDeleteOutcome } = await loadClientHelpers()
+  const result = { succeeded: ['a', 'b2'], pending: ['c'], failed: [{ id: 'd' }] }
+
+  assert.deepEqual(JSON.parse(JSON.stringify(describeDeleteOutcome(result, 'en'))), {
+    kind: 'alert',
+    text: 'Deleted: 2 · Pending: 1 · Failed: 1',
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(describeDeleteOutcome(result, 'zh'))), {
+    kind: 'alert',
+    text: '已删除：2 · 待处理：1 · 失败：1',
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(describeDeleteOutcome({
+    succeeded: ['a'],
+    pending: [],
+    failed: [],
+  }, 'en'))), {
+    kind: 'status',
+    text: 'Deleted: 1 · Pending: 0 · Failed: 0',
+  })
+})
+
+test('does not claim mutation reconciliation when refresh fails', async () => {
+  const { mutationNotice } = await loadClientHelpers()
+
+  assert.deepEqual(JSON.parse(JSON.stringify(mutationNotice('restore', null, false, 'en'))), {
+    kind: 'alert',
+    retry: true,
+    text: 'Archive change was accepted, but the archived-session list could not be refreshed. Retry.',
+  })
+  assert.deepEqual(JSON.parse(JSON.stringify(mutationNotice('delete', {
+    succeeded: ['a'],
+    pending: ['b2'],
+    failed: [],
+  }, false, 'zh'))), {
+    kind: 'alert',
+    retry: true,
+    text: '已删除：1 · 待处理：1 · 失败：0 归档更改已接受，但无法刷新已归档会话列表。请重试。',
+  })
+})
+
+test('maps public error codes without exposing backend English in Chinese', async () => {
+  const { publicErrorMessage } = await loadClientHelpers()
+
+  assert.equal(
+    publicErrorMessage('SESSION_NOT_ARCHIVED', 'zh'),
+    '一个或多个选中会话已不再归档。请刷新后重试。',
+  )
+  assert.equal(
+    publicErrorMessage('EXPORT_TOO_LARGE', 'en'),
+    'The selected sessions exceed the 2 GiB export limit.',
+  )
+  assert.equal(publicErrorMessage('UNKNOWN_CODE', 'zh'), '归档管理器遇到意外错误。')
+})
+
+test('assembles the bilingual Settings section through slots and locale services', async () => {
+  const client = await loadClientHelpers()
+  const registrations = []
+  let activeLanguage = 'en'
+  let injectedSlot
+  let section
+  let component
+  const context = {
+    effect(setup) {
+      registrations.push(setup())
+    },
+    get(name) {
+      assert.equal(name, 'sessions')
+      return { refresh() {} }
+    },
+    locale: {
+      register(namespace, dictionaries) {
+        assert.equal(namespace, 'settings.dsh-archive-manager')
+        assert.equal(dictionaries, client.locales)
+        return () => {}
+      },
+      bind(namespace) {
+        assert.equal(namespace, 'settings.dsh-archive-manager')
+        return (key) => client.locales[activeLanguage][key]
+      },
+    },
+    slots: {
+      inject(name, mount) {
+        injectedSlot = name
+        return mount()
+      },
+      register(options, registeredComponent) {
+        section = options
+        component = registeredComponent
+        return () => {}
+      },
+    },
+  }
+
+  client.apply(context)
+
+  assert.equal(injectedSlot, 'settings.section')
+  assert.equal(section.name, 'settings.section')
+  assert.equal(section.id, 'dsh-archive-manager')
+  assert.equal(section.locale, 'settings.dsh-archive-manager')
+  assert.equal(section.label(), 'Archived Sessions')
+  activeLanguage = 'zh'
+  assert.equal(section.label(), '已归档会话')
+  assert.equal(typeof section.inject().refreshSidebar, 'function')
+  assert.equal(typeof component, 'function')
+  assert.equal(registrations.length, 2)
+})
