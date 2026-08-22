@@ -1,0 +1,17 @@
+{
+  "name": "dsh-archive-manager",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./lib/index.js",
+  "dsh": {
+    "client": "./lib/client.js"
+  },
+  "scripts": {
+    "test": "node --test",
+    "lint": "node --check lib/contracts.js",
+    "validate:package": "node --input-type=module -e \"import fs from 'node:fs'; import p from './package.json' with { type: 'json' }; if (p.name !== 'dsh-archive-manager' || p.main !== './lib/index.js' || p.dsh?.client !== './lib/client.js' || !fs.existsSync('cordis.yml')) process.exit(1)\""
+  }
+}
