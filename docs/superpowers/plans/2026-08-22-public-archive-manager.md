@@ -78,11 +78,11 @@ export function requireSessionIds(value, { maximum = 500 } = {}) {
 }
 ~~~
 
-Declare Node `>=22`, `lib/index.js` as host entry, `lib/client.js` as client entry, and scripts `test`, `lint`, and `validate:package`.
+Declare Node `>=22`, `lib/index.js` as host entry, `lib/client.js` as client entry, and scripts `test`, `lint`, and `validate:manifest`. The manifest check validates package metadata and Cordis registration without requiring later-task entrypoint files.
 
 - [ ] **Step 4: Verify GREEN and commit.**
 
-Run: `npm test -- test/contracts.test.js && npm run validate:package`
+Run: `npm test -- test/contracts.test.js && npm run validate:manifest`
 Expected: PASS.
 
 ~~~bash
@@ -326,6 +326,8 @@ dsh plugin --profile web add github:tempuspatia/dsh-archive-manager
 ~~~
 
 CI uses `actions/setup-node@v4`, Node 22, and runs `npm ci`, `npm run lint`, `npm test`, and `npm run validate:package`. `SECURITY.md` uses GitHub private vulnerability reporting and contains no placeholder email address.
+
+After Tasks 4 and 5 have created both declared entrypoints (`lib/index.js` and `lib/client.js`), add the `validate:package` script. It must validate the complete package manifest and assert that both entrypoint files exist; this is the release-facing check used below and in Task 6.
 
 - [ ] **Step 4: Run full verification, smoke test, and commit.**
 

@@ -41,3 +41,9 @@ Commit: `50f2b48ebb9509fb69361de83dc1cbec15f6e152` — `fix: sanitize public arc
 
 - RED: the updated confidentiality tests failed before the fix because `toPublicError` returned both the caller-provided known-code message and the unknown error's path/content-bearing message.
 - GREEN: `npm test -- test/contracts.test.js` passed all 4 tests; `npm run lint` passed; `npm run validate:manifest` passed.
+
+## Fix round 2
+
+Updated `docs/superpowers/plans/2026-08-22-public-archive-manager.md` so Task 1 runs `npm run validate:manifest`, while Task 5 adds the release-only `validate:package` check after both declared entrypoints exist; Task 5 and Task 6 retain full-release validation.
+
+Verification: `npm run validate:manifest` and `npm run lint` both passed after the plan update. No production files were changed in this round.
