@@ -84,6 +84,7 @@ test('leaves archive membership unchanged when pending deletion cancellation fai
   await assert.rejects(new ArchiveService(runtime, pending).unarchive(['a']))
 
   assert.deepEqual(runtime.workspaceRegistry.state.archivedSessionIds, ['a', 'b'])
+  assert.equal(runtime.workspaceRegistry.setStateCalls, 0)
   assert.deepEqual(await pending.list(), ['a'])
 })
 

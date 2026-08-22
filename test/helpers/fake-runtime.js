@@ -6,10 +6,12 @@ export function fakeRuntime({
 } = {}) {
   const workspaceRegistry = {
     state: { archivedSessionIds: [...archived] },
+    setStateCalls: 0,
     get archivedSessionIds() {
       return this.state.archivedSessionIds
     },
     async setState(nextState) {
+      this.setStateCalls += 1
       if (setStateError) throw setStateError
       this.state = nextState
     },

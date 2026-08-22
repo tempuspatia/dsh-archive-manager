@@ -146,7 +146,7 @@ test('unarchives only selected IDs and cancels their pending deletion', async ()
 Run RED: `npm test -- test/archive-service.test.js --test-name-pattern='unarchives only'`
 Expected: FAIL because `unarchive` is missing.
 
-Implement `unarchive(ids)` as a serialized call to the registry adapter, validate every ID before mutation, then call `pendingStore.removeMany(ids)`.
+Implement `unarchive(ids)` as a serialized call to the registry adapter. Validate every ID before mutation, then cancel pending deletion with `await pendingStore.removeMany(ids)` before `await registry.setState(nextState)`. If cancellation fails, make zero registry writes and leave archive membership unchanged. If the registry write fails after cancellation, leave the session archived but no longer pending as the safe stale state.
 
 Run GREEN: `npm test -- test/archive-service.test.js`
 Expected: PASS.
