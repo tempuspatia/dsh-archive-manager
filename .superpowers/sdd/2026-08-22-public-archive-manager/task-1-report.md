@@ -47,3 +47,9 @@ Commit: `50f2b48ebb9509fb69361de83dc1cbec15f6e152` — `fix: sanitize public arc
 Updated `docs/superpowers/plans/2026-08-22-public-archive-manager.md` so Task 1 runs `npm run validate:manifest`, while Task 5 adds the release-only `validate:package` check after both declared entrypoints exist; Task 5 and Task 6 retain full-release validation.
 
 Verification: `npm run validate:manifest` and `npm run lint` both passed after the plan update. No production files were changed in this round.
+
+## Fix round 3
+
+Updated the Task 5 release-assets `git add` command to include `package.json`, ensuring the release-only `validate:package` script is committed with the release assets.
+
+Verification: `git diff --check` passed; no production files were changed.

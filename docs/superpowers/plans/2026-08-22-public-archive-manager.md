@@ -337,7 +337,7 @@ Expected: all commands PASS and DSH prints `0.1.0-rc.8`.
 Start DSH at a disposable port and verify the Settings page loads; use a disposable archived session to verify restore, export, and delete.
 
 ~~~bash
-git add lib/client.js test/client-state.test.js .github/workflows/ci.yml README.md CONTRIBUTING.md SECURITY.md LICENSE
+git add package.json lib/client.js test/client-state.test.js .github/workflows/ci.yml README.md CONTRIBUTING.md SECURITY.md LICENSE
 git commit -m "feat: publish archive manager settings UI"
 ~~~
 
