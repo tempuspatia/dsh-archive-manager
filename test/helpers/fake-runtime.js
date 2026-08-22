@@ -123,5 +123,10 @@ export function memoryPendingStore(initialRecords = [], { removeError, addError,
       if (setPhaseError) throw setPhaseError
       for (const id of sessionIds) records.set(id, phase)
     },
+    async discardInvalid() {
+      for (const id of records.keys()) {
+        if (!/^[A-Za-z0-9_-]+$/.test(id)) records.delete(id)
+      }
+    },
   }
 }

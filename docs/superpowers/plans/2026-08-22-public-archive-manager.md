@@ -212,7 +212,7 @@ test('sweeps a still-archived pending record after a safe restart', async () => 
 Run RED: `npm test -- test/archive-service.test.js --test-name-pattern='defers|sweeps'`
 Expected: FAIL because deferred recovery is missing.
 
-Write `{ version: 2, records: [{ id, phase }] }` to a temporary sibling file then rename it over the queue. Persist `prepared` before any cancellation or deletion, then `removing-files` before physical removal and `files-removed` after absence is confirmed. A sweep skips IDs no longer archived, retains records that still cannot be safely disposed, and can clear an archived registry ghost after a completed removal even if persistence no longer lists the header. The resolved artifact must realpath under the configured managed session root and match `<root>/<opaque-id>/session.json`; any other location, including a symlink escape, remains pending.
+Write `{ version: 2, records: [{ id, phase }] }` to a temporary sibling file then rename it over the queue. Persist `prepared` before any cancellation or deletion, then `removing-files` before physical removal and `files-removed` after absence is confirmed. Every pending-store write, read, phase update, and sweep uses the same opaque-ID validation as public mutations; invalid legacy IDs are discarded without filesystem work. A sweep skips IDs no longer archived, retains records that still cannot be safely disposed, and can clear an archived registry ghost after a completed removal even if persistence no longer lists the header. The resolved artifact must realpath under the configured managed session root and match `<root>/<opaque-id>/session.json`; any other location, including a symlink escape, remains pending.
 
 Run GREEN: `npm test -- test/archive-service.test.js`
 Expected: PASS.

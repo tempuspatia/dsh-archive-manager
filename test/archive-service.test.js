@@ -275,3 +275,28 @@ test('cancels a pending deletion when archive membership changes before removal'
   assert.deepEqual(await pending.list(), [])
   await access(artifact.directory)
 })
+
+test('ignores an invalid legacy pending ID without touching an adjacent artifact', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-traversal-'))
+  const managedRoot = join(root, 'managed')
+  const victimDirectory = join(root, 'victim')
+  const victimPath = join(victimDirectory, 'session.json')
+  await mkdir(managedRoot)
+  await mkdir(victimDirectory)
+  await writeFile(victimPath, '{}')
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const pending = memoryPendingStore(['../victim'])
+  const runtime = fakeRuntime({
+    archived: ['../victim'],
+    sessions: [{ id: '../victim' }],
+    locations: { '../victim': { path: victimPath } },
+    managedSessionRoot: managedRoot,
+  })
+
+  await new ArchiveService(runtime, pending).sweepPending()
+
+  await access(victimDirectory)
+  assert.deepEqual(runtime.workspaceRegistry.state.archivedSessionIds, ['../victim'])
+  assert.deepEqual(await pending.list(), [])
+})
