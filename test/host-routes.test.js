@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { access, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 
 import { ArchiveManagerError } from '../lib/contracts.js'
+import { createExportStream as createRealExportStream } from '../lib/export-zip.js'
 import { apply, registerRoutes } from '../lib/index.js'
 
 const prefix = '/plugins/dsh-archive-manager'
@@ -69,6 +73,19 @@ function fakeArchiveService() {
       calls.unarchive.push(ids)
     },
   }
+}
+
+async function waitForMissing(path) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      await access(path)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return
+      throw error
+    }
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  await access(path)
 }
 
 test('rejects an unguarded delete and forwards a guarded delete', async () => {
@@ -188,6 +205,66 @@ test('propagates request aborts and response closes to the export stream', async
   response.emit('close')
 
   assert.equal(destroys, 1)
+})
+
+test('aborts pending preflight before headers, stream construction, or snapshot retention', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-archive-manager-route-abort-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const app = fakeRouter()
+  const service = fakeArchiveService()
+  let inspectionStarted
+  const started = new Promise((resolve) => { inspectionStarted = resolve })
+  let snapshotDirectory
+  let streamConstructed = false
+  service.persistence = {
+    async list() { return [{ id: 'a' }] },
+    async locate() { return { path: '/managed/a/session.json' } },
+    async inspect() {
+      inspectionStarted()
+      return new Promise(() => {})
+    },
+  }
+  registerRoutes(app, service, {
+    async createExportStream(records, persistence, options) {
+      const result = await createRealExportStream(records, persistence, {
+        ...options,
+        temporaryDirectory: root,
+        onSnapshotDirectory: (directory) => { snapshotDirectory = directory },
+      })
+      streamConstructed = true
+      return result
+    },
+  })
+  const request = Object.assign(new EventEmitter(), {
+    method: 'POST',
+    headers: { 'x-dsh-archive-manager': '1' },
+    body: { sessionIds: ['a'] },
+    aborted: false,
+  })
+  const response = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    writeHeads: 0,
+    writeHead() { this.writeHeads += 1 },
+    end() {},
+  })
+
+  const pending = app.handler(`${prefix}/export`)(request, response)
+  await started
+  request.aborted = true
+  request.emit('aborted')
+  let timeout
+  try {
+    await Promise.race([
+      pending,
+      new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('preflight did not cancel')), 100) }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
+
+  assert.equal(response.writeHeads, 0)
+  assert.equal(streamConstructed, false)
+  await waitForMissing(snapshotDirectory)
 })
 
 test('waits for all host services and a configured managed session root', () => {

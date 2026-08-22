@@ -44,6 +44,38 @@ $ node --check lib/export-zip.js
 $ git diff --check
 ```
 
+## Fix round 3: preflight cancellation
+
+- The export route now installs request-abort and response-close listeners before it awaits snapshot staging. It passes an `AbortSignal` into the export factory, checks already-aborted/closed request and response state before header commitment, and destroys an already-constructed stream if an earlier abort wins the race.
+- Snapshot preflight races registry, persistence listing, location, and inspection awaits against that signal; staging checks it before opening and writing each artifact chunk. Cancellation removes the request-scoped temporary directory and returns without emitting headers or JSON to a disconnected caller.
+
+### Fix-round TDD evidence
+
+RED:
+
+```text
+$ npm test -- test/host-routes.test.js --test-name-pattern='aborts pending preflight'
+not ok: preflight did not cancel
+```
+
+GREEN and final verification:
+
+```text
+$ npm test -- test/host-routes.test.js --test-name-pattern='aborts pending preflight'
+# pass 9
+
+$ npm test
+# tests 47
+# pass 47
+
+$ npm run lint
+> for file in lib/*.js; do node --check "$file" || exit $?; done
+
+$ node --check lib/export-zip.js
+$ node --check lib/index.js
+$ git diff --check
+```
+
 ## Fix round 2: immutable snapshot and cancellation cleanup
 
 - Awaited export preflight now writes every selected, validated persistence inspection into a per-request `mkdtemp()` directory under the operating-system temporary directory. It enforces the 2 GiB cap while staging the exact bytes, then the ZIP reads only those staged artifacts; it never performs a second persistence inspection after HTTP 200 is committed.
